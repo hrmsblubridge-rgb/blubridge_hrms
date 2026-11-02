@@ -20595,7 +20595,9 @@ it_asset.register_components(api_router, {
     "get_ist_now": get_ist_now,
     "ADMIN_ROLES": ADMIN_ROLES,
 })
-it_asset.register_asset_requests(api_router, {
+asset_request_services = it_asset.register_asset_requests(api_router, {
+    "create_notification": create_notification,
+    "notify_roles": notify_roles,
     "db": db,
     "get_current_user": get_current_user,
     "log_audit": log_audit,
@@ -21132,6 +21134,8 @@ async def ensure_indexes():
         # 02:00 IST so next-day totals are always fresh without manual action.
         from star_reward_automation import start_star_scheduler as _start_star_scheduler
         _start_star_scheduler(db)
+        from it_asset.asset_requests import start_reminder_scheduler
+        start_reminder_scheduler(asset_request_services["run_reminders"])
     except Exception as e:
         print(f"Email scheduler startup failed: {e}")
 

@@ -118,15 +118,28 @@ export default function AssetRequests() {
       </div>
       <Card><CardContent className="p-0">
         <div className="p-3 border-b flex flex-wrap gap-2">
-          <Input placeholder="Search request, employee, asset…" value={f.search} onChange={(e) => set({ search: e.target.value })} className="max-w-xs" data-testid="requests-search" />
+          <Input placeholder="Search request, employee, asset…" value={f.search} onChange={(e) => set({ search: e.target.value })} className="w-full sm:max-w-xs" data-testid="requests-search" />
           {[['status', STATUSES, 'All statuses'], ['team', ['All', ...res.teams], 'All teams'], ['asset_type', ['All', ...res.asset_types], 'All asset types']].map(([k, list, allLabel]) => (
             <Select key={k} value={f[k]} onValueChange={(v) => set({ [k]: v })}>
-              <SelectTrigger className="w-44" data-testid={`filter-${k}`}><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full sm:w-44" data-testid={`filter-${k}`}><SelectValue /></SelectTrigger>
               <SelectContent>{list.map((x) => <SelectItem key={x} value={x}>{x === 'All' ? allLabel : x}</SelectItem>)}</SelectContent>
             </Select>
           ))}
         </div>
-        <Table>
+        <div className="md:hidden divide-y" data-testid="requests-cards">
+          {!loading && res.items.length === 0 && <div className="text-center text-slate-400 py-8 text-sm">No asset requests found.</div>}
+          {res.items.map((r) => (
+            <div key={r.id} className="p-3 space-y-2" data-testid={`request-card-${r.request_id}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div><div className="font-semibold">{r.request_id}</div><div className="text-sm">{r.employee?.full_name} <span className="text-xs text-slate-400">{r.employee?.team || ''}</span></div></div>
+                <StatusBadges r={r} />
+              </div>
+              <div className="text-xs text-slate-500">{requestedLabel(r)} · {fmtD(r.approved_from || r.from_date)} → {fmtD(r.approved_to_date || r.to_date)}</div>
+              <Button size="sm" variant="outline" className="w-full" onClick={() => setOpenId(r.id)} data-testid={`m-open-${r.request_id}`}><Eye className="w-4 h-4 mr-1" />Open</Button>
+            </div>
+          ))}
+        </div>
+        <Table className="hidden md:table">
           <TableHeader><TableRow><TableHead>Request ID</TableHead><TableHead>Employee Name</TableHead><TableHead>Team</TableHead><TableHead>Requested Asset</TableHead><TableHead>From Date</TableHead><TableHead>To Date</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
           <TableBody>
             {loading && <TableRow><TableCell colSpan={8} className="text-center text-slate-400 py-8">Loading…</TableCell></TableRow>}

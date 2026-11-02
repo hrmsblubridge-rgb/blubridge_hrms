@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
-import { PackagePlus, Eye, Pencil, XCircle, CalendarPlus } from 'lucide-react';
+import { PackagePlus, Eye, Pencil, XCircle, CalendarPlus, AlertTriangle, Clock } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { Card, CardContent } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -108,6 +108,31 @@ const ExtensionForm = ({ r, headers, onClose, onSaved }) => {
   );
 };
 
+const ReminderBanner = ({ rows }) => {
+  const today = todayIST();
+  const tomorrow = new Date(new Date(`${today}T00:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
+  const live = rows.filter((r) => r.status === 'Handed Over');
+  const overdue = live.filter((r) => r.overdue);
+  const dueSoon = live.filter((r) => !r.overdue && [today, tomorrow].includes(r.approved_to_date));
+  if (!overdue.length && !dueSoon.length) return null;
+  return (
+    <div className="space-y-2" data-testid="asset-reminder-banner">
+      {overdue.map((r) => (
+        <div key={r.id} className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800" data-testid={`overdue-banner-${r.request_id}`}>
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span><b>{r.request_id}</b> — {requestedLabel(r)} was due back on <b>{fmtD(r.approved_to_date)}</b> and is overdue. Please return it{r.extension_pending ? ' (your extension request is still pending)' : ' or request an extension'}.</span>
+        </div>
+      ))}
+      {dueSoon.map((r) => (
+        <div key={r.id} className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800" data-testid={`due-banner-${r.request_id}`}>
+          <Clock className="w-4 h-4 mt-0.5 shrink-0" />
+          <span><b>{r.request_id}</b> — {requestedLabel(r)} is due back {r.approved_to_date === today ? 'today' : 'tomorrow'} (<b>{fmtD(r.approved_to_date)}</b>).</span>
+        </div>
+      ))}
+    </div>
+  );
+};
+
 export default function EmployeeAssetRequest() {
   const { token } = useAuth();
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
@@ -129,6 +154,18 @@ export default function EmployeeAssetRequest() {
     if (!window.confirm(`Cancel ${r.request_id}?`)) return;
     try { await axios.post(`${API}/employee/asset-requests/${r.id}/cancel`, {}, { headers }); toast.success('Request cancelled'); load(); } catch (e) { toast.error(errMsg(e, 'Could not cancel')); }
   };
+  const actions = (r, p = '') => (
+    <>
+      <Button size="sm" variant="ghost" onClick={() => openView(r)} data-testid={`${p}view-${r.request_id}`}><Eye className="w-4 h-4" /></Button>
+      {r.status === 'Pending' && <>
+        <Button size="sm" variant="ghost" onClick={() => setForm(r)} data-testid={`${p}edit-${r.request_id}`}><Pencil className="w-4 h-4" /></Button>
+        <Button size="sm" variant="ghost" className="text-red-600" onClick={() => cancel(r)} data-testid={`${p}cancel-${r.request_id}`}><XCircle className="w-4 h-4" /></Button>
+      </>}
+      {['Approved', 'Handed Over'].includes(r.status) && !r.extension_pending && (
+        <Button size="sm" variant="outline" onClick={() => setExt(r)} data-testid={`${p}extend-${r.request_id}`}><CalendarPlus className="w-4 h-4 mr-1" />Extend</Button>
+      )}
+    </>
+  );
   const shown = rows.filter((r) => !search || `${r.request_id} ${requestedLabel(r)} ${r.status}`.toLowerCase().includes(search.toLowerCase()));
   return (
     <div className="space-y-6" data-testid="employee-asset-request-page">
@@ -139,9 +176,23 @@ export default function EmployeeAssetRequest() {
         </div>
         <Button onClick={() => setForm({})} data-testid="new-asset-request-btn"><PackagePlus className="w-4 h-4 mr-1" />New Request</Button>
       </div>
+      <ReminderBanner rows={rows} />
       <Card><CardContent className="p-0">
         <div className="p-3 border-b"><Input placeholder="Search my requests…" value={search} onChange={(e) => setSearch(e.target.value)} className="max-w-xs" data-testid="my-requests-search" /></div>
-        <Table>
+        <div className="md:hidden divide-y" data-testid="my-requests-cards">
+          {!loading && shown.length === 0 && <div className="text-center text-slate-400 py-8 text-sm">No asset requests yet.</div>}
+          {shown.map((r) => (
+            <div key={r.id} className="p-3 space-y-2" data-testid={`my-request-card-${r.request_id}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div><div className="font-semibold">{r.request_id}</div><div className="text-sm text-slate-600">{requestedLabel(r)}</div></div>
+                <StatusBadges r={r} />
+              </div>
+              <div className="text-xs text-slate-500">{fmtD(r.approved_from || r.from_date)} → {fmtD(r.approved_to_date || r.to_date)}{r.fulfillment?.main_asset && ` · Supplied: ${r.fulfillment.main_asset.asset_id}`}</div>
+              <div className="flex flex-wrap gap-1">{actions(r, 'm-')}</div>
+            </div>
+          ))}
+        </div>
+        <Table className="hidden md:table">
           <TableHeader><TableRow><TableHead>Request ID</TableHead><TableHead>Requested Asset</TableHead><TableHead>From Date</TableHead><TableHead>To Date</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Action</TableHead></TableRow></TableHeader>
           <TableBody>
             {loading && <TableRow><TableCell colSpan={6} className="text-center text-slate-400 py-8">Loading…</TableCell></TableRow>}
@@ -153,16 +204,7 @@ export default function EmployeeAssetRequest() {
                 <TableCell className="text-sm">{fmtD(r.approved_from || r.from_date)}</TableCell>
                 <TableCell className="text-sm">{fmtD(r.approved_to_date || r.to_date)}</TableCell>
                 <TableCell><StatusBadges r={r} /></TableCell>
-                <TableCell className="text-right whitespace-nowrap">
-                  <Button size="sm" variant="ghost" onClick={() => openView(r)} data-testid={`view-${r.request_id}`}><Eye className="w-4 h-4" /></Button>
-                  {r.status === 'Pending' && <>
-                    <Button size="sm" variant="ghost" onClick={() => setForm(r)} data-testid={`edit-${r.request_id}`}><Pencil className="w-4 h-4" /></Button>
-                    <Button size="sm" variant="ghost" className="text-red-600" onClick={() => cancel(r)} data-testid={`cancel-${r.request_id}`}><XCircle className="w-4 h-4" /></Button>
-                  </>}
-                  {['Approved', 'Handed Over'].includes(r.status) && !r.extension_pending && (
-                    <Button size="sm" variant="outline" onClick={() => setExt(r)} data-testid={`extend-${r.request_id}`}><CalendarPlus className="w-4 h-4 mr-1" />Extend</Button>
-                  )}
-                </TableCell>
+                <TableCell className="text-right whitespace-nowrap">{actions(r)}</TableCell>
               </TableRow>
             ))}
           </TableBody>

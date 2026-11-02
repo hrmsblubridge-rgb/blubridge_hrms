@@ -47,6 +47,7 @@ def ctx():
     DB.it_asset_assignments.delete_many({"asset_id": {"$in": aids}})
     DB.it_assets.delete_many({"asset_id": {"$in": aids}})
     DB.audit_logs.delete_many({"resource_id": {"$in": rids + aids}})
+    DB.notifications.delete_many({"$or": [{"message": {"$regex": "|".join(rids) or "^$"}}, {"message": {"$regex": "TEST_AR"}}]})
     DB.users.delete_many({"employee_id": {"$in": emps}})
     DB.employees.delete_many({"id": {"$in": emps}})
 
@@ -193,3 +194,29 @@ def test_own_asset_take_home_and_conflicts(ctx):
                         json={"from_date": D(1), "to_date": D(30), "reason": "x"}).status_code == 400
     ok = requests.put(f"{API}/asset-requests/{r1['id']}/dates", headers=ctx["hr"], json={"from_date": D(1), "to_date": D(3), "reason": "Shorter"})
     assert ok.status_code == 200 and ok.json()["approved_to_date"] == D(3) and ok.json()["original_request"]["to_date"] == D(5)
+
+
+def test_reminders(ctx):
+    a = mk_asset(ctx)
+    r = new_req(ctx, mode="existing", asset_id=a).json()
+    assert requests.post(f"{API}/asset-requests/{r['id']}/approve", headers=ctx["hr"], json={}).status_code == 200
+    assert requests.post(f"{API}/asset-requests/{r['id']}/handover", headers=ctx["hr"],
+                         json={"handover_date": D(0), "handover_time": NOW_T}).status_code == 200
+    uid = DB.users.find_one({"employee_id": ctx["emps"][0]})["id"]
+    run = lambda: requests.post(f"{API}/asset-requests/reminders/run", headers=ctx["hr"]).json()  # noqa: E731
+    assert requests.post(f"{API}/asset-requests/reminders/run", headers=ctx["e1"]).status_code == 403
+    DB.asset_requests.update_one({"id": r["id"]}, {"$set": {"approved_to_date": D(1)}})
+    assert run()["due_soon"] >= 1 and run()["due_soon"] == 0
+    assert DB.notifications.count_documents({"user_id": uid, "title": "Asset due back tomorrow", "message": {"$regex": r["request_id"]}}) == 1
+    DB.asset_requests.update_one({"id": r["id"]}, {"$set": {"approved_to_date": D(-1)}})
+    s1 = run()
+    assert s1["overdue"] >= 1 and s1["admin_overdue"] >= 1
+    assert run() == {"due_soon": 0, "overdue": 0, "admin_overdue": 0}
+    assert DB.notifications.count_documents({"user_id": uid, "title": "Asset return overdue", "message": {"$regex": r["request_id"]}}) == 1
+    assert DB.notifications.count_documents({"title": "Asset request overdue", "message": {"$regex": r["request_id"]}}) >= 1
+    # next day: employee reminded again, managers not
+    DB.asset_requests.update_one({"id": r["id"]}, {"$set": {"reminders.overdue_last": D(-1)}})
+    s2 = run()
+    assert s2["overdue"] == 1 and s2["admin_overdue"] == 0
+    emp_view = requests.get(f"{API}/employee/asset-requests", headers=ctx["e1"]).json()
+    assert next(x for x in emp_view if x["id"] == r["id"])["overdue"] is True

@@ -725,4 +725,77 @@ def register(api_router, deps: dict):
         await log_audit(current_user["id"], "asset_request_returned", "asset_request", r["request_id"])
         return _flags(doc)
 
-    return {"ok": True}
+    # ================= REMINDERS (in-app) =================
+    async def run_reminders():
+        """Idempotent per day: due-tomorrow + daily overdue reminders to the employee; first-overdue alert to managers."""
+        from datetime import timedelta
+        today = _today()
+        tomorrow = (datetime.strptime(today, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+        notify, notify_roles = deps["create_notification"], deps["notify_roles"]
+        sent = {"due_soon": 0, "overdue": 0, "admin_overdue": 0}
+
+        async def _emp_users(r):
+            return [u["id"] async for u in db.users.find({"employee_id": r["employee_id"], "is_active": {"$ne": False}}, {"id": 1})]
+
+        def _what(r):
+            m = (r.get("fulfillment") or {}).get("main_asset") or {}
+            return f"{m.get('category') or r['requested']['asset_type']} {m.get('asset_id') or ''}".strip()
+
+        async for r in db.asset_requests.find({"status": "Handed Over", "approved_to_date": tomorrow,
+                                                "reminders.due_soon_for": {"$ne": tomorrow}}, {"_id": 0}):
+            ok = await db.asset_requests.update_one({"id": r["id"], "reminders.due_soon_for": {"$ne": tomorrow}},
+                                                    {"$set": {"reminders.due_soon_for": tomorrow}})
+            if ok.modified_count:
+                await notify(await _emp_users(r), "Asset due back tomorrow",
+                             f"{_what(r)} on {r['request_id']} is due back tomorrow ({tomorrow}). Return it or request an extension.",
+                             "warning", "/employee/asset-request")
+                sent["due_soon"] += 1
+        async for r in db.asset_requests.find({"status": "Handed Over", "approved_to_date": {"$lt": today},
+                                                "reminders.overdue_last": {"$ne": today}}, {"_id": 0}):
+            ok = await db.asset_requests.update_one({"id": r["id"], "reminders.overdue_last": {"$ne": today}},
+                                                    {"$set": {"reminders.overdue_last": today}})
+            if not ok.modified_count:
+                continue
+            ext = " Your extension request is still pending." if r.get("extension_status") == "Pending" else ""
+            await notify(await _emp_users(r), "Asset return overdue",
+                         f"{_what(r)} on {r['request_id']} was due back on {r['approved_to_date']} and is now overdue.{ext}",
+                         "error", "/employee/asset-request")
+            sent["overdue"] += 1
+            first = await db.asset_requests.update_one(
+                {"id": r["id"], "reminders.overdue_admin_for": {"$ne": r["approved_to_date"]}},
+                {"$set": {"reminders.overdue_admin_for": r["approved_to_date"]}})
+            if first.modified_count:
+                await notify_roles(MANAGERS, "Asset request overdue",
+                                   f"{r['request_id']}: {r['employee']['full_name']} has not returned {_what(r)} (due {r['approved_to_date']}).",
+                                   "warning", "/asset-requests")
+                sent["admin_overdue"] += 1
+        return sent
+
+    @api_router.post("/asset-requests/reminders/run")
+    async def ar_run_reminders(current_user: dict = Depends(get_current_user)):
+        _require_manager(current_user)
+        return await run_reminders()
+
+    return {"ok": True, "run_reminders": run_reminders}
+
+
+def start_reminder_scheduler(run_reminders):
+    """Daily 09:00 IST in-app due/overdue reminders (APScheduler, same pattern as the Star scheduler)."""
+    import logging
+    import pytz
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    from apscheduler.triggers.cron import CronTrigger
+    logger = logging.getLogger("hrms.asset_request.reminders")
+    tz = pytz.timezone("Asia/Kolkata")
+    scheduler = AsyncIOScheduler(timezone=tz)
+
+    async def _job():
+        try:
+            logger.info("[asset-request] reminders sent: %s", await run_reminders())
+        except Exception:
+            logger.exception("[asset-request] reminder job failed")
+
+    scheduler.add_job(_job, CronTrigger(hour=9, minute=0, timezone=tz), id="asset_request_reminders",
+                      max_instances=1, coalesce=True, replace_existing=True)
+    scheduler.start()
+    return scheduler

@@ -3197,3 +3197,8 @@ RULE: never run payroll test files that seed employees without verified cleanup
 - Frontend: pages/EmployeeAssetRequest.js (/employee/asset-request), pages/AssetRequests.js (/asset-requests, hr+system_admin), components/asset-request/{shared,AdminActions}.js; sidebar entries added.
 - Tests: tests/test_asset_requests.py 3/3; UI iteration_101 all flows passed. Local DB cleaned; preview restored to Atlas.
 - Backlog: DatePicker opens on current month (shared component, left unchanged); mobile card layout for request tables.
+
+## 2026-11-02 — Asset Request: phone cards + overdue reminders
+- Employee & admin request lists render as cards below md (tables unchanged on desktop); all actions visible on phones (no horizontal overflow at 390px).
+- Reminders: run_reminders() in it_asset/asset_requests.py; APScheduler daily 09:00 IST (start_reminder_scheduler, started next to the Star scheduler). Employee bell notification the day before due + daily while overdue; HR + System Admin get one bell alert when a request first becomes overdue (per approved date). Idempotent via asset_requests.reminders {due_soon_for, overdue_last, overdue_admin_for}. Manual run: POST /api/asset-requests/reminders/run (managers). Employee page banner for overdue / due today-tomorrow.
+- Tests: tests/test_asset_requests.py 4/4 (incl. reminders); mobile screenshots verified. Local DB cleaned; Atlas restored.
