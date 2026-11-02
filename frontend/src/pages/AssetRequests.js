@@ -119,10 +119,10 @@ export default function AssetRequests() {
       <Card><CardContent className="p-0">
         <div className="p-3 border-b flex flex-wrap gap-2">
           <Input placeholder="Search request, employee, asset…" value={f.search} onChange={(e) => set({ search: e.target.value })} className="max-w-xs" data-testid="requests-search" />
-          {[['status', STATUSES], ['team', ['All', ...res.teams]], ['asset_type', ['All', ...res.asset_types]]].map(([k, list]) => (
+          {[['status', STATUSES, 'All statuses'], ['team', ['All', ...res.teams], 'All teams'], ['asset_type', ['All', ...res.asset_types], 'All asset types']].map(([k, list, allLabel]) => (
             <Select key={k} value={f[k]} onValueChange={(v) => set({ [k]: v })}>
               <SelectTrigger className="w-44" data-testid={`filter-${k}`}><SelectValue /></SelectTrigger>
-              <SelectContent>{list.map((x) => <SelectItem key={x} value={x}>{x === 'All' ? `All ${k.replace('_', ' ')}s` : x}</SelectItem>)}</SelectContent>
+              <SelectContent>{list.map((x) => <SelectItem key={x} value={x}>{x === 'All' ? allLabel : x}</SelectItem>)}</SelectContent>
             </Select>
           ))}
         </div>

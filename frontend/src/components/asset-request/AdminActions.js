@@ -46,7 +46,7 @@ export const FulfillmentEditor = ({ r, headers, onSaved }) => {
   };
   const register = async () => {
     try {
-      await axios.post(`${API}/asset-requests/${r.id}/register-asset`, { ...reg, status: 'In Stock' }, { headers });
+      await axios.post(`${API}/asset-requests/${r.id}/register-asset`, { ...reg, status: 'In Stock', items, remarks }, { headers });
       toast.success('New asset registered in IT Management and linked');
       setReg(null); onSaved();
     } catch (e) { toast.error(errMsg(e, 'Could not register the asset')); }

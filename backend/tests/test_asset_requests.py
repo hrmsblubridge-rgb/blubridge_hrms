@@ -116,9 +116,10 @@ def test_full_lifecycle(ctx):
     assert requests.post(f"{API}/asset-requests/{rid}/handover", headers=ctx["hr"], json={"handover_date": D(0), "handover_time": NOW_T}).status_code == 400
     la = DB.it_assets.find_one({"asset_id": lap})
     assert la["status"] == "Temporarily Assigned" and la["assigned_to"] is None and la["temp_custody"]["request_id"] == req["request_id"]
-    # another employee cannot get that laptop now
+    # another employee cannot get that laptop now, and IT Management cannot assign it while checked out
     r2 = new_req(ctx, "e2", mode="existing", asset_id=lap)
     assert r2.status_code == 400
+    assert requests.post(f"{API}/it/assets/{lap}/assign", headers=ctx["hr"], json={"employee_id": ctx["emps"][1]}).status_code == 400
     # extension 1 approved, extension 2 rejected
     approved_to = h.json()["approved_to_date"]
     ex = requests.post(f"{API}/employee/asset-requests/{rid}/extension", headers=ctx["e1"], json={"requested_to_date": D(10), "reason": "More work"})
@@ -143,6 +144,7 @@ def test_full_lifecycle(ctx):
         "return_date": D(0), "return_time": NOW_T, "asset_condition": "Good", "items": [{"item_id": bag["id"], "outcome": "Missing"}]})
     assert rt.status_code == 200, rt.text
     assert rt.json()["status"] == "Returned" and rt.json()["return"]["discrepancies"][0]["item"] == "Laptop Bag"
+    assert next(i for i in rt.json()["fulfillment"]["items"] if i["label"] == "Laptop Bag")["status"] == "Missing"
     la = DB.it_assets.find_one({"asset_id": lap})
     assert la["status"] in ("In Stock", "Available") and la.get("temp_custody") is None
     assert DB.it_assets.find_one({"asset_id": mouse})["status"] == "Available"
@@ -160,7 +162,7 @@ def test_own_asset_take_home_and_conflicts(ctx):
     own = mk_asset(ctx, assign_employee_id=ctx["emps"][0])
     shared = mk_asset(ctx)
     r = new_req(ctx, mode="existing", asset_id=own).json()
-    assert r["requested"]["asset_id"] == own
+    assert r["requested"]["asset_id"] == own and r["fulfillment"]["main_asset"]["asset_id"] == own
     requests.put(f"{API}/asset-requests/{r['id']}/fulfillment", headers=ctx["hr"], json={"main_asset_id": own, "items": []})
     assert requests.post(f"{API}/asset-requests/{r['id']}/approve", headers=ctx["hr"], json={}).status_code == 200
     h = requests.post(f"{API}/asset-requests/{r['id']}/handover", headers=ctx["hr"], json={"handover_date": D(0), "handover_time": NOW_T})

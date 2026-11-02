@@ -167,7 +167,9 @@ def register(api_router, deps: dict):
             a = await _asset((payload.get("asset_id") or "").strip())
             _usable(a, emp["id"], request_id)
             await _no_conflicts([a["asset_id"]], frm, to, request_id)
+            own = (a.get("assigned_to") or {}).get("employee_id") == emp["id"]
             requested = {"mode": "existing", "asset_type": a.get("category"), "asset_id": a["asset_id"],
+                         "_main": {**_view(a), "custody_type": "take_home" if own else "temporary"},
                          "asset_label": " ".join(x for x in (a.get("brand"), a.get("model") or a.get("name")) if x) or a["asset_id"]}
         else:
             t = (payload.get("asset_type") or "").strip()
@@ -210,13 +212,14 @@ def register(api_router, deps: dict):
         if (emp.get("employee_status") or "Active") != "Active":
             raise HTTPException(status_code=400, detail="Only active employees can raise asset requests.")
         body = await _validated_request_body(payload, emp)
+        main = body["requested"].pop("_main", None)
         doc = {
             "id": str(uuid.uuid4()), "request_id": await _next_id(), "employee_id": emp["id"],
             "employee": {"full_name": emp.get("full_name"), "emp_code": emp.get("custom_employee_id") or emp.get("emp_id"),
                          "department": emp.get("department"), "team": emp.get("team"), "designation": emp.get("designation")},
             **body, "original_request": {**body, "requested_at": _now()},
             "status": "Pending", "extension_status": "Not Requested", "extensions": [], "approvals": [],
-            "fulfillment": {"main_asset": None, "items": [], "remarks": None},
+            "fulfillment": {"main_asset": main, "items": [], "remarks": None},
             "approved_from": None, "approved_to_date": None, "approval": None, "handover": None, "return": None,
             "rev": 0, "created_at": _now(), "updated_at": _now(), "created_by": current_user.get("id"),
         }
@@ -235,8 +238,13 @@ def register(api_router, deps: dict):
         if r["status"] != "Pending":
             raise HTTPException(status_code=400, detail="Only Pending requests can be edited. Request an extension instead.")
         body = await _validated_request_body(payload, emp, r["id"])
+        main = body["requested"].pop("_main", None)
         old = {k: r.get(k) for k in body}
-        doc = await _transition(r, {"status": "Pending"}, {"$set": body})
+        upd = dict(body)
+        cur_main = ((r.get("fulfillment") or {}).get("main_asset") or {}).get("asset_id")
+        if cur_main is None or cur_main == r["requested"].get("asset_id"):
+            upd["fulfillment.main_asset"] = main  # keep IT's own pick, else follow the employee's selection
+        doc = await _transition(r, {"status": "Pending"}, {"$set": upd})
         await _hist(doc, "Pending Request Edited", current_user, old=old, new=body)
         return _flags(doc)
 
@@ -426,11 +434,12 @@ def register(api_router, deps: dict):
         r = await _get(rid)
         if r["status"] not in ("Pending", "Approved"):
             raise HTTPException(status_code=400, detail="Assets can be linked only before handover.")
-        data = {k: v for k, v in payload.items() if k not in ("assign_employee_id", "link_as")}
+        data = {k: v for k, v in payload.items() if k not in ("assign_employee_id", "link_as", "items", "remarks")}
         data["category"] = data.get("category") or r["requested"]["asset_type"]
         created = await svc["create_asset"](data, current_user)
         await _hist(r, "New Asset Registered", current_user, new=_view(created))
-        fil = r.get("fulfillment") or {}
+        fil = {**(r.get("fulfillment") or {}), **({"items": payload["items"]} if isinstance(payload.get("items"), list) else {}),
+               **({"remarks": payload["remarks"]} if "remarks" in payload else {})}
         if payload.get("link_as") == "item":
             items = (fil.get("items") or []) + [{"item_type": "asset", "asset_id": created["asset_id"], "label": created.get("category")}]
             doc = await _apply_fulfillment(r, current_user, (fil.get("main_asset") or {}).get("asset_id"), items, fil.get("remarks"))
@@ -690,7 +699,8 @@ def register(api_router, deps: dict):
         ret = {"at": at, "recorded_at": _now(), "verified_by": _by(current_user), "main_outcome": main_outcome,
                "asset_condition": payload.get("asset_condition"), "accessory_condition": payload.get("accessory_condition"),
                "remarks": payload.get("remarks"), "items": returned, "discrepancies": discrepancies}
-        doc = await _transition(r, {"status": "Handed Over", "return": None}, {"$set": {"status": "Returned", "return": ret}})
+        doc = await _transition(r, {"status": "Handed Over", "return": None},
+                                {"$set": {"status": "Returned", "return": ret, "fulfillment.items": returned}})
         main_id = r["fulfillment"]["main_asset"]["asset_id"]
         await _checkin(main_id, main_outcome, payload.get("asset_condition"), doc, current_user)
         for i in returned:

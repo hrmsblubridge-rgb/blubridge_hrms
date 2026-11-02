@@ -1,0 +1,48 @@
+{
+  "summary": "Frontend E2E test of the new 'Asset Request' module (employee page /employee/asset-request + admin page /asset-requests) plus IT Management / My IT Assets regression. Every requested flow passed in the UI: creating a request by type with an empty inventory, the searchable dropdown closing after a pick, the 'Not available right now' message, the To-before-From validation, edit (same Request ID), cancel, the details dialog sections, queue chips with counts, the status/team/asset_type filters, search, a conditional approval with Handover disabled, registering a new asset (it shows up in IT Management as 'Temporarily Assigned' and is not permanently assigned), accessory chips/add/remove/save, handover, extension 1 approved (To Date changes only after approval), extension 2 rejected (date unchanged, both rows listed), return with Laptop Bag set to Missing (discrepancy shown, Extend button hidden), rejecting another request (reason required), office admin blocked from the menu and the URL, and sysadmin access. Extra flow: an employee requested an existing asset, the admin added a tracked item (Mouse), and returning it as Damaged set its IT Management status to Damaged. The backend regression file test_asset_requests.py still passes 3/3. No blocking bugs. Found one UX/logic gap (existing-asset requests are not pre-linked) and one integration risk in code review (IT Management Assign/Edit is not guarded for assets in temporary custody).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/employee/asset-requests (mode=existing)", "issue": "fulfillment.main_asset is created as None even when the employee picked a specific asset (asset_requests.py line ~219). The admin then sees 'Approve (conditional)' and the 'Asset to be linked' badge, and has to re-select the requested asset by hand before handover."},
+      {"endpoint": "POST /api/it/assets/{id}/assign (router.py ~402)", "issue": "Code review: assign only blocks when assigned_to is set. An asset in status 'Temporarily Assigned' (temporary custody on an Asset Request) has assigned_to=null, so IT Management's Assign button (it-assign-LAP-0001 is visible) can permanently assign it to someone else while it is with another employee. The same goes for Edit Asset changing the status. Add a guard for status == 'Temporarily Assigned' / temp_custody. Not exercised in the UI, to avoid corrupting the test data."},
+      {"endpoint": "GET /api/it/* as system_admin", "issue": "Pre-existing, not a regression: sysadmin gets 403 'IT Management is restricted to administrators' (ADMIN_ROLES), but the sidebar shows IT Management to system_admin and office_admin, so they see the 'Failed to load IT metadata' toast. This matters more now that sysadmin can register assets through Asset Request but cannot see them in IT Management."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "FulfillmentEditor (AdminActions.js)", "issue": "For an existing-asset request, main-asset-select is not pre-filled from r.requested.asset_id. Fix: initialise `main` with `f.main_asset?.asset_id || (r.requested?.mode === 'existing' ? r.requested.asset_id : '')`, or link it on the backend at creation.", "selector": "[data-testid='main-asset-select']", "priority": "MEDIUM"},
+      {"component": "AssetRequests filters", "issue": "The status filter's 'All' option reads 'All statuss' (`All ${k}s` pluralisation). Use explicit labels.", "selector": "[data-testid='filter-status']", "priority": "LOW"},
+      {"component": "RequestDetails > details-fulfillment after return", "issue": "After the return, the fulfilment items still show the badge 'Handed Over' (e.g. Laptop Bag) while the Return section says Missing. Either update the item statuses on return or hide those badges once the request is Returned.", "selector": "[data-testid='details-fulfillment']", "priority": "LOW"},
+      {"component": "FulfillmentEditor key={r.rev}", "issue": "Accessories added but not saved are lost when the admin clicks Register & Link, because onSaved reloads the data, rev changes and the editor remounts. Save them automatically or keep the local items.", "selector": "[data-testid='register-asset-save']", "priority": "LOW"},
+      {"component": "DatePicker (shared ui/date-picker.jsx)", "issue": "The calendar always opens on the current month, not the month of the selected value (no defaultMonth/month prop). When editing a request or extension in December you have to go forward a month first. Pass defaultMonth={date}.", "selector": "[data-testid='to-date']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Employee Asset Request (mobile 390px)", "issues": ["The table's Action column (view/edit/cancel/extend) is off-screen. The user has to scroll horizontally and nothing hints at it. Consider a card layout or a sticky action column on mobile."]},
+      {"screen": "Global (dev preview)", "issues": ["The CRA dev overlay 'ResizeObserver loop completed with undelivered notifications' still shows up full-screen after picking from the cmdk/Popover SearchableSelect and then a DatePicker, despite the suppression in index.js. The webpack overlay registers its handler before the app bundle. This is dev-only and harmless in production, but it hides the UI in preview. For the rest of the tests I suppressed it with add_init_script."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_asset_requests.py", "/app/test_reports/pytest/pytest_asset_requests_ui_iter101.xml"],
+  "action_items": [
+    "Pre-link the requested asset (requested.asset_id) as the fulfilment main asset for mode=existing requests, or at least pre-select it in FulfillmentEditor, so the admin does not see 'Approve (conditional)' for a specific-asset request",
+    "Guard IT Management assign/transfer/edit-status for assets in 'Temporarily Assigned'/temp_custody (router.py it_assign_asset), and optionally hide the Assign button for such assets",
+    "Fix the 'All statuss' label in the AssetRequests status filter",
+    "Update or hide the fulfilment item status badges after a return (they still show 'Handed Over')",
+    "Optional: make the mobile table actions visible; pass defaultMonth to DatePicker; decide whether system_admin should get IT Management access (sidebar vs backend ADMIN_ROLES mismatch, pre-existing)"
+  ],
+  "critical_code_review_comments": [
+    "router.py it_assign_asset only checks assigned_to; Temporarily Assigned assets can be double-allocated through IT Management",
+    "asset_requests.py create: fulfillment.main_asset=None for existing mode, so the selected asset is only a 'request' and is not reserved until the admin links it",
+    "AssetRequests.js CustodyChange uses window.prompt for remarks, which is inconsistent with the shadcn dialogs used elsewhere (works, but is poor UX)",
+    "ReturnDialog: the main asset outcome only offers Returned/Damaged, with no 'Missing/Lost' option for the main asset",
+    "Files are within size limits (all under 230 lines); data-testids are thorough"
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (3/3 regression pytest)", "frontend": "100% of requested flows passed (5 minor UX issues reported)"},
+  "test_credentials": "admin/pass123 (hr), sysadmin/pass123, offadmin/pass123, test_arui1/pass123, test_arui2/pass123 all worked on the LOCAL test_database. Note: /app/memory/test_credentials.md lists different passwords for admin (HrAdmin@2109) and the office admin (workforce/Pass@123#); the review request's credentials are the correct ones for this preview DB.",
+  "seed_data_creation": "Created and left in place for main-agent cleanup: asset requests AR-0008 (Returned, 2 extensions, Laptop Bag Missing), AR-0009 (Cancelled), AR-0010 (Rejected) for TEST_ARUI_emp1; AR-0011 (existing LAP-0001 + tracked MOU-0001, Returned, Mouse Damaged) for TEST_ARUI_emp2. IT assets: LAP-0001 (Dell TEST_ARUI Latitude 5440, serial TESTARUI-SN-001, now In Stock) and MOU-0001 (Mouse, serial TEST_ARUI-MOUSE-1, now Damaged).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "The preview date is around 02-Nov-2026. DatePicker = react-day-picker v8: open the trigger, click button[name='next-month'] inside [data-radix-popper-content-wrapper], then button[name='day']:not(.day-outside) by text. Use page.add_init_script to swallow the ResizeObserver error, otherwise the CRA overlay blocks clicks. Admin dialog testids: approve-btn, approve-dialog-submit, register-asset-btn/register-*, quick-acc-<key> (charger, laptop_bag, mouse, keyboard, docking_station), add-tracked-item-btn, item-asset-N-opt-<ID>, save-fulfillment-btn, handover-btn/handover-submit, extension-approve-btn/ext-approve-dialog-submit, extension-reject-btn/ext-reject-dialog-input, return-btn/return-outcome-<label>/return-submit. IT Management rows: it-asset-row-<ID>, it-tab-assets.",
+  "rca of the issue": "Existing-asset requests show as conditional because the backend create path always writes fulfillment.main_asset=None and the frontend FulfillmentEditor only reads fulfillment.main_asset. The double-allocation risk exists because IT Management's assign guard keys off assigned_to, which temporary custody deliberately leaves null."
+}

@@ -407,6 +407,8 @@ def register(api_router, deps: dict):
             raise HTTPException(status_code=404, detail="Asset not found.")
         if asset.get("assigned_to") and not payload.get("override"):
             raise HTTPException(status_code=400, detail="Asset is already assigned. Use Transfer or Return first.")
+        if (asset.get("temp_custody") or {}).get("request_id"):
+            raise HTTPException(status_code=400, detail=f"Asset is checked out on Asset Request {asset['temp_custody']['request_id']}. Confirm its return first.")
         snap = await _emp_snapshot(payload.get("employee_id"))
         assigned_date = payload.get("assigned_date") or get_ist_now().strftime("%d-%m-%Y")
         await db.it_assets.update_one({"asset_id": asset_id}, {"$set": {
@@ -459,6 +461,8 @@ def register(api_router, deps: dict):
         asset = await db.it_assets.find_one({"asset_id": asset_id, "is_deleted": {"$ne": True}})
         if not asset:
             raise HTTPException(status_code=404, detail="Asset not found.")
+        if (asset.get("temp_custody") or {}).get("request_id"):
+            raise HTTPException(status_code=400, detail=f"Asset is checked out on Asset Request {asset['temp_custody']['request_id']}. Confirm its return first.")
         snap = await _emp_snapshot(payload.get("employee_id"))
         prev = asset.get("assigned_to")
         await db.it_assets.update_one({"asset_id": asset_id}, {"$set": {
