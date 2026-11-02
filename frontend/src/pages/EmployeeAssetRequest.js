@@ -150,7 +150,7 @@ export default function EmployeeAssetRequest() {
       {ext && <ExtensionForm r={ext} headers={headers} onClose={() => setExt(null)} onSaved={() => { setExt(null); load(); }} />}
       {view && (
         <Dialog open onOpenChange={(o) => !o && setView(null)}>
-          <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto" data-testid="my-request-details-dialog">
+          <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto bg-[#efede5] [&>*]:min-w-0" data-testid="my-request-details-dialog">
             <DialogHeader><DialogTitle>Request Details</DialogTitle></DialogHeader>
             <RequestDetails r={view.request} history={view.history} />
           </DialogContent>

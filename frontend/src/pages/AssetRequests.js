@@ -57,8 +57,8 @@ const AdminDetails = ({ id, headers, onClose, onChanged }) => {
   const act2 = 'inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors';
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-6xl max-h-[92vh] overflow-y-auto p-0 gap-0 bg-[#efede5] rounded-2xl" data-testid="admin-request-dialog">
-        <div className="sticky top-0 z-20 bg-[#fffdf7]/95 backdrop-blur-md px-6 py-4 border-b border-slate-200/80 space-y-3">
+      <DialogContent className="max-w-6xl max-h-[92vh] overflow-y-auto p-0 gap-0 bg-[#efede5] rounded-2xl [&>*]:min-w-0 [&>button.absolute]:z-30" data-testid="admin-request-dialog">
+        <div className="sticky top-0 z-20 bg-[#fffdf7] px-4 sm:px-6 py-4 border-b border-slate-200/80 space-y-3">
           <div className="flex flex-wrap items-center gap-3 pr-8">
             <DialogTitle className="font-['JetBrains_Mono'] text-lg font-semibold text-[#0b1f3b]">{r.request_id}</DialogTitle>
             <StatusBadges r={r} />
@@ -80,17 +80,17 @@ const AdminDetails = ({ id, headers, onClose, onChanged }) => {
           </div>
           <LifecycleStepper r={r} />
         </div>
-        <div className="p-6 space-y-4">
+        <div className="p-4 sm:p-6 space-y-4">
           {data.employee_status && data.employee_status !== 'Active' && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl p-3">Employee is {data.employee_status} — arrange the return of any assets held.</div>}
           {r.status === 'Approved' && !hasMain && <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">Conditional approval — link the actual asset below before handover.</div>}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            <div className="lg:col-span-5 space-y-4">
+            <div className="lg:col-span-5 space-y-4 min-w-0">
               <ExtensionReview r={r} onApprove={(e) => setDlg({ ext: e, mode: 'approve' })} onReject={(e) => setDlg({ ext: e, mode: 'reject' })} />
               {preparable && <FulfillmentEditor key={`${r.rev}`} r={r} headers={headers} onSaved={() => { load(); onChanged(); }} />}
               {r.status === 'Handed Over' && <CustodyChange r={r} act={(p, b) => act(p, b, 'Custody updated')} />}
-              {!preparable && r.status !== 'Handed Over' && !r.extension_pending && <div className="text-sm text-slate-500 bg-[#fffdf7] rounded-xl border border-slate-200/80 p-4">This request is closed — the full record is on the right.</div>}
+              {!preparable && r.status !== 'Handed Over' && !r.extension_pending && <div className="text-sm text-slate-500 bg-[#fffdf7] rounded-xl border border-slate-200/80 p-4">This request is closed — no further actions. The full record is shown here.</div>}
             </div>
-            <div className="lg:col-span-7"><RequestDetails r={r} history={data.history} components={data.components} hideHeader /></div>
+            <div className="lg:col-span-7 min-w-0"><RequestDetails r={r} history={data.history} components={data.components} hideHeader /></div>
           </div>
         </div>
         {dlg === 'approve' && <ReasonDialog title={`Approve ${r.request_id}`} label="Approval remarks" required={false} testId="approve-dialog"

@@ -18,7 +18,7 @@ const BTN_V = {
 // Module-scoped button styling (avoids the theme's amber outline hover).
 const Button = ({ variant = 'default', size, className = '', ...p }) => (
   <button type="button" {...p}
-    className={`inline-flex items-center justify-center gap-1 font-semibold rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${size === 'icon' ? 'p-2' : size === 'sm' ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} ${BTN_V[variant]} ${className}`} />
+    className={`inline-flex items-center justify-center gap-1 whitespace-nowrap font-semibold rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${size === 'icon' ? 'p-2' : size === 'sm' ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} ${BTN_V[variant]} ${className}`} />
 );
 
 const CONDS = ['New', 'Good', 'Fair', 'Poor', 'Damaged'];
@@ -97,7 +97,7 @@ export const FulfillmentEditor = ({ r, headers, onSaved }) => {
         )}
       </div>
       <div className="space-y-2">
-        <div className="flex items-center justify-between"><Lbl>Supplied accessories / additional items</Lbl>
+        <div className="flex flex-wrap items-center justify-between gap-2"><Lbl>Supplied accessories / additional items</Lbl>
           <div className="flex gap-1">
             <Button size="sm" variant="outline" onClick={() => setItems([...items, { item_type: 'accessory', label: '', quantity: 1 }])} data-testid="add-accessory-btn"><Plus className="w-3 h-3 mr-1" />Accessory</Button>
             <Button size="sm" variant="outline" onClick={() => setItems([...items, { item_type: 'asset', asset_id: '', label: '' }])} data-testid="add-tracked-item-btn"><Plus className="w-3 h-3 mr-1" />Tracked item</Button>

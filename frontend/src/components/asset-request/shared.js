@@ -61,7 +61,8 @@ export const SearchableSelect = ({ options, value, onChange, placeholder = 'Sele
           </button>
         </PopoverTrigger>
         <PopoverContent className="p-1 w-[--radix-popover-trigger-width] min-w-[280px] bg-[#fffdf7] rounded-xl border border-slate-200/90 shadow-xl" align="start">
-          <Command className="bg-transparent [&_[cmdk-input-wrapper]]:border-slate-100 [&_input]:border-none [&_input]:ring-0 [&_input]:shadow-none [&_input:focus]:ring-0 [&_input:focus]:border-transparent">
+          <Command defaultValue={sel ? `${sel.label} ${sel.value} ${sel.hint || ''}` : undefined}
+            className="bg-transparent [&_[cmdk-input-wrapper]]:border-slate-100 [&_input]:border-none [&_input]:ring-0 [&_input]:shadow-none [&_input:focus]:ring-0 [&_input:focus]:border-transparent">
             {options.length > 0 && <CommandInput placeholder="Search by name, model or ID…" data-testid={`${testId}-search`} />}
             <CommandList className="max-h-64">
               <CommandEmpty className="p-0">
@@ -157,7 +158,7 @@ export const RequestDetails = ({ r, history = [], components = [], hideHeader = 
   const o = r.original_request || {};
   const f = r.fulfillment || {};
   return (
-    <div className="space-y-4" data-testid="request-details">
+    <div className="space-y-4 min-w-0" data-testid="request-details">
       {!hideHeader && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-['JetBrains_Mono'] font-semibold text-slate-900">{r.request_id}</span><StatusBadges r={r} />
@@ -174,6 +175,7 @@ export const RequestDetails = ({ r, history = [], components = [], hideHeader = 
           <KV k="Period" v={`${fmtD(o.from_date)} → ${fmtD(o.to_date)}`} /><KV k="Reason" v={o.reason} />
           <KV k="Requested at" v={fmtTs(o.requested_at)} />
           {(o.from_date !== r.from_date || o.to_date !== r.to_date) && <KV k="Current requested period" v={`${fmtD(r.from_date)} → ${fmtD(r.to_date)}`} />}
+          {r.reason && o.reason && r.reason !== o.reason && <KV k="Current reason" v={r.reason} />}
         </Section>
       </div>
       <Section title="IT Fulfilment · supplied items" testId="details-fulfillment">
@@ -232,7 +234,8 @@ export const RequestDetails = ({ r, history = [], components = [], hideHeader = 
       </Section>
       {history.length > 0 && (
         <Section title="History" testId="details-history">
-          <ol className="relative border-l-2 border-slate-200 ml-2 space-y-3 pl-4 max-h-64 overflow-y-auto">
+          <div className="max-h-64 overflow-y-auto pl-3">
+          <ol className="relative border-l-2 border-slate-200 ml-2 space-y-3 pl-4">
             {history.map((h) => (
               <li key={h.id} className="relative">
                 <CircleDot className="absolute -left-[25px] top-0.5 w-4 h-4 text-[#063c88] bg-[#fffdf7]" />
@@ -241,6 +244,7 @@ export const RequestDetails = ({ r, history = [], components = [], hideHeader = 
               </li>
             ))}
           </ol>
+          </div>
         </Section>
       )}
     </div>
