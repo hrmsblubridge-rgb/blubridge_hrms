@@ -2,16 +2,27 @@ import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Trash2, Plus } from 'lucide-react';
-import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { DatePicker } from '../ui/date-picker';
-import { API, todayIST, nowTimeIST, fmtD, errMsg, SearchableSelect } from './shared';
+import { API, todayIST, nowTimeIST, fmtD, errMsg, SearchableSelect, EmptyAssets } from './shared';
+
+const BTN_V = {
+  default: 'text-white bg-[#063c88] hover:bg-[#052d66] shadow-sm shadow-[#063c88]/20',
+  outline: 'text-slate-700 bg-slate-100 hover:bg-slate-200/80 border border-slate-200/70',
+  ghost: 'text-slate-600 hover:bg-slate-100',
+  link: 'text-[#063c88] hover:underline px-0',
+};
+// Module-scoped button styling (avoids the theme's amber outline hover).
+const Button = ({ variant = 'default', size, className = '', ...p }) => (
+  <button type="button" {...p}
+    className={`inline-flex items-center justify-center gap-1 font-semibold rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${size === 'icon' ? 'p-2' : size === 'sm' ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-sm'} ${BTN_V[variant]} ${className}`} />
+);
 
 const CONDS = ['New', 'Good', 'Fair', 'Poor', 'Damaged'];
-const Lbl = ({ children }) => <label className="text-xs font-medium text-slate-500">{children}</label>;
+const Lbl = ({ children }) => <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-600 mb-1">{children}</label>;
 
 const CondSelect = ({ value, onChange, testId }) => (
   <Select value={value || ''} onValueChange={onChange}>
@@ -52,16 +63,24 @@ export const FulfillmentEditor = ({ r, headers, onSaved }) => {
     } catch (e) { toast.error(errMsg(e, 'Could not register the asset')); }
   };
   return (
-    <div className="border rounded-lg p-3 space-y-3 bg-slate-50/60" data-testid="fulfillment-editor">
-      <h4 className="text-sm font-semibold">Prepare Fulfilment <span className="font-normal text-slate-500">— requested: {r.requested?.asset_label}</span></h4>
+    <div className="bg-[#fffdf7] rounded-xl border border-slate-200/80 p-4 space-y-4 shadow-sm" data-testid="fulfillment-editor">
+      <div>
+        <h4 className="text-base font-semibold font-['Outfit'] text-slate-900">Prepare Fulfilment</h4>
+        <p className="text-xs text-slate-500">Requested: <b className="text-slate-700">{r.requested?.asset_label}</b> — pick or register the actual asset, then add accessories.</p>
+      </div>
       <div>
         <Lbl>Main asset ({r.requested?.asset_type})</Lbl>
-        <SearchableSelect testId="main-asset-select" value={main} onChange={setMain} placeholder="Select an available asset" options={opts.assets.map(assetOpt)} />
-        {opts.assets.length === 0 && <div className="text-xs text-amber-700 mt-1">No eligible {r.requested?.asset_type} in inventory — register a new one below.</div>}
+        <SearchableSelect testId="main-asset-select" value={main} onChange={setMain} placeholder="Select an available asset" options={opts.assets.map(assetOpt)}
+          empty={(close) => (
+            <EmptyAssets testId="main-asset-empty" title={`No eligible ${r.requested?.asset_type || 'asset'} in inventory`}
+              text="Register a new one in IT Management — it will be linked to this request automatically."
+              action="Register a new asset" onAction={() => { close(); setReg({ category: r.requested?.asset_type, brand: '', model: '', serial_number: '', name: '' }); }} />
+          )} />
+        {opts.assets.length === 0 && !reg && <div className="text-xs text-amber-700 mt-1">No eligible {r.requested?.asset_type} in inventory — register a new one below.</div>}
         {!reg ? (
           <Button size="sm" variant="link" className="px-0" onClick={() => setReg({ category: r.requested?.asset_type, brand: '', model: '', serial_number: '', name: '' })} data-testid="register-asset-btn">+ Register a new asset in IT Management</Button>
         ) : (
-          <div className="grid grid-cols-2 gap-2 mt-2 border rounded p-2 bg-white" data-testid="register-asset-form">
+          <div className="grid grid-cols-2 gap-2 mt-2 rounded-xl border border-[#063c88]/20 p-3 bg-[#063c88]/[0.03]" data-testid="register-asset-form">
             <div className="col-span-2"><Lbl>Category</Lbl>
               <Select value={reg.category} onValueChange={(v) => setReg({ ...reg, category: v })}>
                 <SelectTrigger data-testid="register-category"><SelectValue /></SelectTrigger>
@@ -215,13 +234,13 @@ export const ExtensionReview = ({ r, onApprove, onReject }) => {
   const e = (r.extensions || []).find((x) => x.status === 'Pending');
   if (!e) return null;
   return (
-    <div className="border border-orange-200 bg-orange-50 rounded-lg p-3 text-sm space-y-1" data-testid="extension-review">
-      <div className="font-semibold text-orange-800">Extension {e.seq} pending</div>
+    <div className="border border-purple-200 bg-purple-50/70 rounded-xl p-4 text-sm space-y-1.5 shadow-sm" data-testid="extension-review">
+      <div className="font-semibold text-purple-800">Extension {e.seq} pending</div>
       <div>Current approved return: <b>{fmtD(e.previous_to_date)}</b> → requested <b>{fmtD(e.requested_to_date)}</b></div>
       <div className="text-slate-600">Reason: {e.reason} · by {e.requested_by}</div>
       <div className="flex gap-2 pt-1">
         <Button size="sm" onClick={() => onApprove(e)} data-testid="extension-approve-btn">Approve Extension</Button>
-        <Button size="sm" variant="outline" className="text-red-600" onClick={() => onReject(e)} data-testid="extension-reject-btn">Reject Extension</Button>
+        <Button size="sm" variant="outline" className="!text-red-700 !bg-red-50 hover:!bg-red-100 !border-red-200" onClick={() => onReject(e)} data-testid="extension-reject-btn">Reject Extension</Button>
       </div>
     </div>
   );

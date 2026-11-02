@@ -100,6 +100,12 @@ webpackConfig.devServer = (devServerConfig) => {
     };
   }
 
+  // Dev-only: keep the error overlay but ignore the benign Radix "ResizeObserver loop" error
+  devServerConfig.client = {
+    ...(devServerConfig.client || {}),
+    overlay: { errors: true, warnings: false, runtimeErrors: (err) => !/ResizeObserver loop/.test(err?.message || '') },
+  };
+
   return devServerConfig;
 };
 

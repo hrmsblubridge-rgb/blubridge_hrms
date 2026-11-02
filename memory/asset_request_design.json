@@ -1,0 +1,139 @@
+{
+  "project_type": "HRMS Module - Asset Request System Redesign",
+  "theme": {
+    "mode": "light",
+    "background": "bg-[#efede5] / var(--bb-bg)",
+    "container_card": "bg-[#fffdf7] / var(--bb-container)",
+    "primary_navy": "#063c88",
+    "primary_navy_hover": "#052d66",
+    "dark_navy": "#0b1f3b",
+    "accent_amber": "#f59e0b",
+    "border": "border-slate-200/80"
+  },
+  "typography": {
+    "headings": "font-['Outfit'] font-semibold tracking-tight text-slate-900",
+    "body": "font-['Public_Sans'] text-slate-700 leading-relaxed",
+    "code_mono": "font-['JetBrains_Mono'] font-medium tracking-tight text-xs"
+  },
+  "exact_tailwind_specs": {
+    "combobox_trigger": {
+      "default": "w-full flex items-center justify-between px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-[#fffdf7] text-slate-900 shadow-sm transition-all duration-150 text-left cursor-pointer",
+      "hover": "hover:border-[#063c88]/40 hover:bg-slate-50/80",
+      "focus_open": "focus:outline-none focus:ring-2 focus:ring-[#063c88]/20 focus:border-[#063c88] data-[state=open]:ring-2 data-[state=open]:ring-[#063c88]/20 data-[state=open]:border-[#063c88]"
+    },
+    "popover_command_list": {
+      "popover_content": "w-[var(--radix-popover-trigger-width)] p-1 bg-[#fffdf7] rounded-xl border border-slate-200/90 shadow-xl z-50 overflow-hidden animate-scale-in",
+      "command_wrapper": "w-full border-0 focus:ring-0 [&_[cmdk-input-wrapper]]:border-b [&_[cmdk-input-wrapper]]:border-slate-100 [&_[cmdk-input-wrapper]]:px-3",
+      "option_row_default": "flex items-center justify-between px-3 py-2.5 rounded-lg text-sm text-slate-800 cursor-pointer transition-colors duration-150 data-[selected=true]:bg-[#063c88]/10 data-[selected=true]:text-[#063c88] hover:bg-slate-100/70",
+      "option_title": "font-medium text-slate-900 group-hover:text-[#063c88]",
+      "option_subtitle": "text-xs text-slate-500 flex items-center gap-1.5 mt-0.5"
+    },
+    "scoped_fix_command_input_double_border": {
+      "explanation": "Global CSS input:focus applies ring-2 border-[#063c88]. Fix inside cmdk CommandInput by scoping [&_input]:border-none [&_input]:ring-0 [&_input]:shadow-none [&_input]:focus:ring-0 [&_input]:focus:border-transparent",
+      "class_string": "[&_input]:border-none [&_input]:ring-0 [&_input]:shadow-none [&_input]:focus:ring-0 [&_input]:focus:border-transparent"
+    },
+    "empty_state_block": {
+      "wrapper": "p-5 text-center flex flex-col items-center justify-center space-y-3 bg-slate-50/60 rounded-xl border border-dashed border-slate-200 m-1",
+      "icon": "w-8 h-8 text-slate-400 bg-slate-100 p-1.5 rounded-full",
+      "title": "text-sm font-semibold text-slate-800",
+      "description": "text-xs text-slate-500 max-w-[220px]",
+      "action_button": "mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#063c88] bg-[#063c88]/10 hover:bg-[#063c88]/15 rounded-lg transition-colors"
+    },
+    "segmented_mode_selector": {
+      "container": "grid grid-cols-2 gap-2 p-1 bg-slate-100/80 rounded-xl border border-slate-200/60",
+      "item_active": "flex items-center justify-center gap-2 py-2 px-3 text-xs font-semibold rounded-lg bg-white text-[#063c88] shadow-sm border border-slate-200/80 transition-all cursor-pointer",
+      "item_inactive": "flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-lg text-slate-600 hover:text-slate-900 transition-all cursor-pointer"
+    },
+    "field_labels_and_helper": {
+      "label": "block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5",
+      "helper": "text-xs text-slate-500 mt-1 flex items-center gap-1",
+      "error": "text-xs text-red-600 font-medium mt-1"
+    },
+    "availability_pill": {
+      "available": "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/60",
+      "unavailable": "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200/60"
+    },
+    "dialog_header": {
+      "container": "flex items-center justify-between pb-4 mb-4 border-b border-slate-200/80 px-6 pt-6",
+      "title": "text-xl font-bold font-['Outfit'] text-slate-900 flex items-center gap-2.5",
+      "subtitle": "text-xs text-slate-500 mt-0.5"
+    },
+    "footer_buttons": {
+      "cancel": "px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 rounded-xl transition-colors border border-slate-200/60",
+      "primary": "px-4 py-2 text-xs font-semibold text-white bg-[#063c88] hover:bg-[#052d66] rounded-xl shadow-md shadow-[#063c88]/20 transition-all active:scale-[0.98]"
+    },
+    "admin_page_header": {
+      "wrapper": "flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6",
+      "title": "text-2xl sm:text-3xl font-bold font-['Outfit'] text-[#0b1f3b] tracking-tight",
+      "subtitle": "text-sm text-slate-600 mt-1"
+    },
+    "admin_queue_chips": {
+      "grid": "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6",
+      "chip_card": "p-3.5 rounded-xl border bg-[#fffdf7] shadow-sm transition-all hover:shadow-md cursor-pointer flex flex-col justify-between",
+      "active_border": "border-[#063c88] ring-2 ring-[#063c88]/15 bg-blue-50/30",
+      "count": "text-2xl font-bold font-['Outfit'] text-slate-900",
+      "label": "text-xs font-medium text-slate-500"
+    },
+    "admin_filter_bar": {
+      "wrapper": "flex flex-wrap items-center justify-between gap-3 p-3 bg-[#fffdf7] rounded-xl border border-slate-200/80 shadow-sm mb-6",
+      "search_input": "pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50/50 text-slate-900 w-full sm:w-64 focus:bg-white focus:ring-2 focus:ring-[#063c88]/20 focus:border-[#063c88]"
+    },
+    "admin_table_rows": {
+      "row": "hover:bg-slate-50/80 transition-colors border-b border-slate-100/90 text-sm",
+      "cell": "px-4 py-3 text-slate-700 align-middle"
+    },
+    "status_badge_palette": {
+      "PENDING": "badge-warning px-2.5 py-1 text-xs font-semibold rounded-full",
+      "APPROVED": "badge-info px-2.5 py-1 text-xs font-semibold rounded-full",
+      "HANDED_OVER": "badge-success px-2.5 py-1 text-xs font-semibold rounded-full",
+      "RETURNED": "badge-neutral px-2.5 py-1 text-xs font-semibold rounded-full",
+      "REJECTED": "badge-error px-2.5 py-1 text-xs font-semibold rounded-full",
+      "EXTENSION_PENDING": "bg-purple-50 text-purple-700 border border-purple-200/60 px-2.5 py-1 text-xs font-semibold rounded-full",
+      "OVERDUE": "bg-red-100 text-red-800 border border-red-300 px-2.5 py-1 text-xs font-semibold rounded-full animate-pulse-soft"
+    },
+    "admin_details_dialog": {
+      "header_sticky": "sticky top-0 z-20 bg-[#fffdf7]/95 backdrop-blur-md px-6 py-4 border-b border-slate-200/80 flex items-center justify-between",
+      "two_column_layout": "grid grid-cols-1 lg:grid-cols-12 gap-6 p-6",
+      "lifecycle_stepper": "flex items-center justify-between gap-2 p-4 bg-slate-50/80 rounded-xl border border-slate-200/60 mb-6",
+      "history_timeline": "relative border-l-2 border-slate-200 ml-3 space-y-4 pl-4 py-1"
+    }
+  },
+  "visual_enhancers": {
+    "glassmorphism": "backdrop-blur-xl bg-white/80 border border-white/40 shadow-xl",
+    "card_style": "card-premium bg-[#fffdf7] rounded-2xl border border-black/5 shadow-sm"
+  },
+  "component_name": "AssetRequestModule",
+  "grids": {
+    "dashboard_bento": "grid grid-cols-1 md:grid-cols-12 gap-4"
+  },
+  "layouts": {
+    "modal_dialog": "max-w-3xl w-full bg-[#fffdf7] rounded-2xl border border-slate-200 shadow-2xl overflow-hidden"
+  },
+  "motion": {
+    "hover_lift": "transition-transform duration-200 hover:-translate-y-0.5",
+    "popover_anim": "animate-scale-in duration-150"
+  },
+  "accessibility": {
+    "focus_state": "focus:outline-none focus:ring-2 focus:ring-[#063c88]/20 focus:border-[#063c88]",
+    "data_testid_rule": "MUST preserve or include data-testid on all interactive buttons, inputs, dropdown triggers, and status badges"
+  },
+  "media": {
+    "icons_library": "lucide-react"
+  },
+  "3d_libraries": [],
+  "image_urls": [],
+  "instructions_to_main_agent": [
+    "Replace plain radio buttons with the segmented mode selector card layout (Request by asset type vs Select an existing asset).",
+    "Fix CommandInput double border by scoping [&_input]:border-none [&_input]:ring-0 on command wrappers or inputs inside popovers.",
+    "Implement empty state in asset dropdown popover with an explicit button that switches mode to 'Request by asset type'.",
+    "Redesign admin queue chips as high-clarity stat tiles showing counts and filter active states.",
+    "Implement sticky header, 4-step lifecycle stepper, and 2-column detail grid in Admin Details Dialog.",
+    "Preserve all existing data-testid attributes for automated test compliance."
+  ],
+  "UNIVERSAL_GUIDELINES_FOR_MAIN_AGENT": [
+    "Do NOT change global theme variables or fonts.",
+    "Ensure hover states explicitly set readable text colors.",
+    "Ensure form inputs inside dialogs have padding and subtle border styling.",
+    "All interactive elements MUST maintain data-testid attributes."
+  ]
+}
