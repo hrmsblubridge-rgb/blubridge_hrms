@@ -49,6 +49,7 @@ EMPLOYEE_MODULES = [
     {"key": "tickets",              "name": "Support Tickets",       "route": "/employee/tickets"},
     {"key": "warnings",             "name": "My Warnings",           "route": "/employee/warnings"},
     {"key": "vigilance",            "name": "Vigilance Report",      "route": "/employee/vigilance"},
+    {"key": "asset_request",        "name": "Asset Request",         "route": "/employee/asset-request"},
 ]
 _VALID_KEYS = {m["key"] for m in EMPLOYEE_MODULES}
 
@@ -151,6 +152,7 @@ _MODULE_PATH_RULES: List[tuple] = [
     ("tickets",              re.compile(r"^/api/issue-tickets")),
     ("warnings",             re.compile(r"^/api/(warnings/|employee/warnings)")),
     ("vigilance",            re.compile(r"^/api/vigilance/")),
+    ("asset_request",        re.compile(r"^/api/employee/asset-requests")),
 ]
 
 MODULE_DENY_BODY = {

@@ -40,8 +40,8 @@ import {
   HelpCircle,
   FileSpreadsheet,
   Receipt,
-  HardDrive
-} from 'lucide-react';
+  HardDrive,
+  PackagePlus} from 'lucide-react';
 import { Button } from './ui/button';
 import EmployeeAvatar from './EmployeeAvatar';
 import { formatDate, formatDateWithDay } from '../lib/dateFormat';
@@ -83,6 +83,7 @@ const allNavItems = [
   { path: '/audit-logs', label: 'Audit Logs', icon: ScrollText, roles: ['hr', 'system_admin'] },
   { path: '/settings', label: 'Settings', icon: Settings, roles: ['hr', 'system_admin'] },
   { path: '/it-management', label: 'IT Management', icon: HardDrive, roles: ['hr', 'system_admin', 'office_admin'] },
+  { path: '/asset-requests', label: 'Asset Request', icon: PackagePlus, roles: ['hr', 'system_admin'] },
   { path: '/settings/cron-management', label: 'Cron Management', icon: MailIcon, roles: ['hr', 'system_admin'] },
 ];
 

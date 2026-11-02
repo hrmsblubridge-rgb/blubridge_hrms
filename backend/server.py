@@ -20581,7 +20581,7 @@ settings_services = settings_module.register(api_router, {
 })
 
 import it_asset  # noqa: E402
-it_asset.register(api_router, {
+it_asset_services = it_asset.register(api_router, {
     "db": db,
     "get_current_user": get_current_user,
     "log_audit": log_audit,
@@ -20594,6 +20594,14 @@ it_asset.register_components(api_router, {
     "log_audit": log_audit,
     "get_ist_now": get_ist_now,
     "ADMIN_ROLES": ADMIN_ROLES,
+})
+it_asset.register_asset_requests(api_router, {
+    "db": db,
+    "get_current_user": get_current_user,
+    "log_audit": log_audit,
+    "get_ist_now": get_ist_now,
+    "MANAGER_ROLES": ["hr", "system_admin"],
+    "it_services": it_asset_services,
 })
 
 

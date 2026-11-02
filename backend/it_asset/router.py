@@ -252,6 +252,10 @@ def register(api_router, deps: dict):
     @api_router.post("/it/assets")
     async def it_create_asset(payload: dict = Body(...), current_user: dict = Depends(get_current_user)):
         await _require_admin(current_user)
+        return await create_asset_core(payload, current_user)
+
+    async def create_asset_core(payload: dict, current_user: dict):
+        """Shared asset-creation logic (also used by Asset Request fulfilment)."""
         await _ensure_categories()
         category = (payload.get("category") or "").strip()
         if not category:
@@ -702,4 +706,5 @@ def register(api_router, deps: dict):
         items = [d async for d in cur]
         return {"items": items}
 
-    return {"ok": True}
+    return {"ok": True, "create_asset": create_asset_core, "ensure_categories": _ensure_categories,
+            "history": _history, "accessories_for_category": _accessories_for_category}

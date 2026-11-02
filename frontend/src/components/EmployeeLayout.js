@@ -30,6 +30,7 @@ import {
   Star,
   Receipt,
   HardDrive,
+  PackagePlus,
 } from 'lucide-react';
 import { Button } from './ui/button';
 import EmployeeAvatar from './EmployeeAvatar';
@@ -56,6 +57,7 @@ const navItems = [
   { path: '/employee/documents', label: 'My Documents', icon: FileText, moduleKey: 'documents' },
   { path: '/employee/tickets', label: 'Support Tickets', icon: MessageSquarePlus, moduleKey: 'tickets' },
   { path: '/employee/it-assets', label: 'My IT Assets', icon: HardDrive, moduleKey: null },
+  { path: '/employee/asset-request', label: 'Asset Request', icon: PackagePlus, moduleKey: 'asset_request' },
   { path: '/employee/profile', label: 'Profile', icon: User, moduleKey: null }, // always visible
 ];
 
@@ -77,6 +79,7 @@ const MODULE_ROUTES = [
   ['/employee/tickets', 'tickets'],
   ['/employee/warnings', 'warnings'],
   ['/employee/vigilance', 'vigilance'],
+  ['/employee/asset-request', 'asset_request'],
 ];
 
 const EmployeeLayout = ({ children }) => {
