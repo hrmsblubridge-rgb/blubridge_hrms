@@ -3210,3 +3210,10 @@ RULE: never run payroll test files that seed employees without verified cleanup
 - craco.config.js (dev only): overlay ignores benign ResizeObserver loop error.
 - Asset-request design spec saved at /app/memory/asset_request_design.json (original /app/design_guidelines.json restored).
 - Tests: UI iteration_102 all functional flows pass; mobile clipping + close-X issues fixed and re-verified by screenshot. Local DB cleaned; Atlas restored.
+
+## 2026-11-10 — Fix: stale future-dated attendance rows blocking biometric (Rishi S Nayak 10-Nov)
+- Root cause: on 2026-09-18 a batch wrote `missed_punch_corrected=true` attendance rows for FUTURE dates (no linked request). Biometric import/recompute skip locked rows, so Rishi's real 12:10 PM punch on 10-11-2026 was ignored and 09:15/18:30 Present showed.
+- Fix (`server.py::_is_locked_attendance_row`): a lock is ignored when all its stamps (missed_punch_corrected_at/updated_at/created_at) are dated before the attendance date. Used in import-biometric, recompute-from-punches and shift recompute; overwrite resets lock flags + updated_at.
+- Rishi 10-11-2026 production row recomputed from biometric: 12:10 PM in, no out, Loss of Pay (late 130 min vs 10:00 shift).
+- Tested: iteration_103 (12/12 + 10/10 shift-logic regression), tests/test_stale_locked_attendance_row.py.
+- PENDING USER DECISION: 13 other stale future rows from the same 2026-09-18 batch (Pragathi 12-11/03-12, Rishi 01-12/10-12, Aparna 04-12, Rishimithan 14-12, Manish 15-12, Kasper test rows) — not touched.

@@ -1,0 +1,27 @@
+{
+  "summary": "Backend-only test of the fix for stale, future-dated locked attendance rows (_is_locked_attendance_row). Wrote 12 pytest cases in test_stale_locked_attendance_row.py. They reseed 7 TEST_STALE_ATT_* rows for TEST_STALE_EMP_1/TESTBIO996, call POST /api/attendance/import-biometric through the public URL, and then check each Mongo row, GET /api/attendance, RBAC, and POST /api/attendance/recompute-from-punches. All 12 passed. What was checked: (a) A stale missed_punch_corrected row for 10-11-2026 (every stamp 2026-09-18) is overwritten with check_in 12:10 PM, check_out null, Loss of Pay (late by 130 min), source=biometric, all three lock flags False. (b) A real correction on 09-11 (corrected_at the same evening) stays protected. (c) A real is_manual_override row on 06-11 stays protected. (d) A stale is_manual_override row on 05-11 is overwritten. (e) A correction stamped on the same day as the attendance date (02-11) stays protected. (f) Mixed stamps (corrected_at stale, updated_at real) stay protected because the newest stamp is used. (g) An unflagged biometric row (03-11) is updated, and a date with no row (04-11) gets a new row. (h) GET /api/attendance shows 12:10 PM, Loss of Pay and no _id. (i) sysadmin gets 403 on import. (j) Recompute with employee_id follows the same rule: it fixed the re-staled 10-11 row and skipped the 4 protected rows (examined 8, updated 1, unchanged 3, skipped_locked 4). The existing test_attendance_shift_logic.py also passed (10/10). The shift recompute path (~line 20513) was only code-reviewed, not run.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/attendance/import-biometric, POST /api/attendance/recompute-from-punches", "issue": "When biometric data overwrites a stale row, updated_at is not refreshed (it stays at the stale 2026-09-18 value), and the leftover fields missed_punch_corrected_at, missed_punch_request_id and source-related history are not cleared. This does not break anything because the flags are reset to False, but the audit trail is misleading."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": ["/app/backend/tests/test_stale_locked_attendance_row.py", "/app/test_reports/pytest/stale_locked_attendance.xml"],
+  "action_items": [
+    "Optional: add 'updated_at': get_ist_now().isoformat() to the $set in the biometric overwrite (import-biometric ~line 8268, recompute ~line 8504) so the row's history is accurate.",
+    "Optional: tests/test_biometric_import.py is outdated. It uses old credentials (admin/admin) and real employees' biometric ids. Don't run it against real data; rewrite it to use TEST_ fixtures."
+  ],
+  "critical_code_review_comments": [
+    "_is_locked_attendance_row compares str(stamp)[:10] with the attendance date in ISO form. This only works if every stamp is an ISO string or a datetime. A stamp stored as DD-MM-YYYY, or as a non-ISO string, would compare wrongly as text and could unlock or lock a row by mistake. Consider parsing the stamps with _parse_date_flex.",
+    "Edge case by design: an HR manual override or approved correction made deliberately ahead of time for a future date (e.g. pre-approved on-duty) will now be overwritten by biometric punches on that day. Confirm this is acceptable.",
+    "server.py is over 21k lines; it should be split into modules (existing tech debt)."
+  ],
+  "updated_files": ["/app/backend/tests/test_stale_locked_attendance_row.py"],
+  "success_rate": {"backend": "100% (12/12 new + 10/10 shift-logic regression)", "frontend": "not tested (backend only)"},
+  "test_credentials": "admin / HrAdmin@2109 (hr), sysadmin / pass123 (system_admin), from /app/memory/test_credentials.md",
+  "seed_data_creation": "The test module fixture seeds TEST_STALE_ATT_1..7 rows plus a new row for 04-11-2026, all for TEST_STALE_EMP_1, and deletes them at teardown. After the run, all attendance rows for TEST_STALE_EMP_1 are gone (including the main agent's original TEST_STALE_ATT_1/2). Two biometric_punch_logs docs containing only TESTBIO996 entries were deleted (one was the main agent's earlier import). The employee TEST_STALE_EMP_1 was left in place for the main agent to clean up. No other records were touched.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Run with: cd /app/backend && python -m pytest tests/test_stale_locked_attendance_row.py -o addopts='' -p no:xdist. It needs employee TEST_STALE_EMP_1 (biometric_id TESTBIO996, custom shift 10:00-19:00, 9h) in the local test_database. Server clock is around Nov 2026."
+}

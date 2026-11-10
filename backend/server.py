@@ -8280,6 +8280,7 @@ async def import_biometric_attendance(
                 "is_manual_override": False,
                 "is_approved_correction": False,
                 "device_ip": device_ip,
+                "updated_at": get_ist_now().isoformat(),
                 # Dynamic expected_logout (punch_in + required_hours) overrides
                 # any static shift logout previously stored. Falls back to the
                 # shift's logout_time when no IN punch yet.
@@ -8515,6 +8516,7 @@ async def recompute_attendance_from_punches(
                     "missed_punch_corrected": False,
                     "is_manual_override": False,
                     "is_approved_correction": False,
+                    "updated_at": get_ist_now().isoformat(),
                     "expected_logout": dynamic_expected_logout if dynamic_expected_logout else (shift_timings.get("logout_time") if shift_timings else None),
                 },
                 "$setOnInsert": {
