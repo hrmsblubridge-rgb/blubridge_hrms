@@ -2222,6 +2222,21 @@ def _ddmmyyyy_to_iso(date_str) -> Optional[str]:
     return d.strftime("%Y-%m-%d") if d else None
 
 
+def _is_locked_attendance_row(row: Optional[dict]) -> bool:
+    """True when a manual/corrected row must not be overwritten by biometric data.
+    A correction stamped BEFORE the attendance day itself is stale (orphan
+    future-dated record) and must not block the real punches of that day."""
+    if not row or not (row.get("is_manual_override") or row.get("is_approved_correction")
+                       or row.get("missed_punch_corrected")):
+        return False
+    date_iso = _ddmmyyyy_to_iso(row.get("date"))
+    stamps = [str(row.get(k))[:10] for k in ("missed_punch_corrected_at", "updated_at", "created_at") if row.get(k)]
+    if date_iso and stamps and max(stamps) < date_iso:
+        return False
+    return True
+
+
+
 def _shift_snapshot_to_timings(snap: dict) -> Optional[dict]:
     """Build the timings dict the attendance engine expects from a shift snapshot
     (or live shift doc). Returns None when no usable start time is present."""
@@ -8181,12 +8196,9 @@ async def import_biometric_attendance(
         # away with an automatic biometric write.
         existing = await db.attendance.find_one(
             {"employee_id": emp_id, "date": date_str},
-            {"_id": 0, "check_in_24h": 1, "check_out_24h": 1,
-             "is_manual_override": 1, "is_approved_correction": 1,
-             "missed_punch_corrected": 1}
+            {"_id": 0}
         )
-        if existing and (existing.get("is_manual_override") or existing.get("is_approved_correction")
-                         or existing.get("missed_punch_corrected")):
+        if _is_locked_attendance_row(existing):
             # Skip biometric overwrite; the manual record wins.
             processed += 1
             continue
@@ -8264,6 +8276,9 @@ async def import_biometric_attendance(
                 "is_lop": is_lop,
                 "lop_reason": lop_reason,
                 "source": "biometric",
+                "missed_punch_corrected": False,
+                "is_manual_override": False,
+                "is_approved_correction": False,
                 "device_ip": device_ip,
                 # Dynamic expected_logout (punch_in + required_hours) overrides
                 # any static shift logout previously stored. Falls back to the
@@ -8422,8 +8437,7 @@ async def recompute_attendance_from_punches(
             )
 
             # Respect manual overrides / approved corrections
-            if existing and (existing.get("is_manual_override") or existing.get("is_approved_correction")
-                             or existing.get("missed_punch_corrected")):
+            if _is_locked_attendance_row(existing):
                 skipped_locked += 1
                 continue
 
@@ -8498,6 +8512,9 @@ async def recompute_attendance_from_punches(
                     "is_lop": is_lop,
                     "lop_reason": lop_reason,
                     "source": "biometric",
+                    "missed_punch_corrected": False,
+                    "is_manual_override": False,
+                    "is_approved_correction": False,
                     "expected_logout": dynamic_expected_logout if dynamic_expected_logout else (shift_timings.get("logout_time") if shift_timings else None),
                 },
                 "$setOnInsert": {
@@ -20493,8 +20510,7 @@ async def recalculate_attendance_for_shift_change(employee_ids, from_date_iso):
             if not date_iso or date_iso < from_date_iso or date_iso > today_iso:
                 continue
             # Never auto-touch human-authoritative rows.
-            if (row.get("is_manual_override") or row.get("is_approved_correction")
-                    or row.get("missed_punch_corrected")):
+            if _is_locked_attendance_row(row):
                 skipped += 1
                 continue
             status_cur = row.get("status")
