@@ -1,0 +1,18 @@
+{
+  "summary": "Frontend retest of the iteration_109 HIGH Preview crash in the policy_leave Versions & Publishing editor (admin / pass123, local test_database). All fixes PASS. (1) Added section 6 'TEST_Leave Rows' + Leave rows with Days=3 and Description filled but Type empty -> draft-sections-error-policy_leave shows 'Section 6: every leave row needs a type', Save Draft disabled. Preview -> NO crash (0 pageerrors, body text intact), leave table renders Type/Days/Description header with 1 row (blank Type, days badge 3, description). (2) Filling Type -> error gone, Save Draft enabled, Preview shows 'TEST Casual | 3 | TEST desc only'. (3) Added a 2nd row then deleted both -> the items Part is removed entirely (no bullets editor, section-policy_leave-5-items count 0) and the Bullets + Leave rows add buttons reappear. (4) Server: PUT /api/policies/policy_leave/draft with a leave row of empty type -> 400 'Invalid policy content: section 1: every leave row needs a type', and no draft was created. (5) Regression: the published policy_leave card (v2026.2) still renders all its sections on the Policies page as admin; the API confirms v2026.2 is published with 5 sections and section 0 is 'Operating Framework'. Nothing was saved from the UI, so there is no draft to discard; the history shows no draft. Publish was never clicked. Not covered: the employee-role view. Login as user / pass123 failed on this environment, and I did not try other passwords.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Client sectionsProblem only flags empty-type rows that have days/description. Fully blank rows are stripped by cleanSections, so this matches the server, which rejects any dict row with an empty type. The two are consistent.",
+    "Policies.js is 689 lines, close to the 700-line limit."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (1 validation check)", "frontend": "100%"},
+  "test_credentials": "admin / pass123 works on the local test_database. user / pass123 failed to log in here. /app/memory/test_credentials.md pins admin / HrAdmin@2109 for another environment.",
+  "seed_data_creation": "None. No draft saved; the TEST_ section existed only in local form state.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "policy_leave is still v2026.2 published with 5 sections and no draft. New-section testids are section-policy_leave-5-*; -add-leave-rows, -add-items (Bullets), -items-{k}-type/days/desc/delete, -items-add. The error is at draft-sections-error-policy_leave."
+}
