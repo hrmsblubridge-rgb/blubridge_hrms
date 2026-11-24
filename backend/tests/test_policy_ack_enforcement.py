@@ -320,7 +320,9 @@ def test_notifications_exception_scope(env):
         assert mine in ids and other not in ids
         assert s.put(f"{BASE}/notifications/{other}/read").status_code == 404
         assert s.put(f"{BASE}/notifications/{mine}/read").status_code == 200
-        assert _blocked(s.delete(f"{BASE}/notifications/{mine}"))
+        assert s.delete(f"{BASE}/notifications/{other}").status_code == 404
+        assert db.notifications.find_one({"id": other})
+        assert s.delete(f"{BASE}/notifications/{mine}").status_code == 200
         assert _blocked(s.get(f"{BASE}/employee/profile"))
     finally:
         db.notifications.delete_many({"id": {"$in": [mine, other]}})

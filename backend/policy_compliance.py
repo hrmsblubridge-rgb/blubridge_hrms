@@ -57,6 +57,7 @@ _EMPLOYEE_ALLOW = [
     ({"POST"}, re.compile(r"^/api/documents/compress-upload/(chunk|finish)$")),
     ({"GET"}, re.compile(r"^/api/notifications(/unread-count)?$")),
     ({"PUT", "POST"}, re.compile(r"^/api/notifications/([^/]+/read|mark-all-read)$")),
+    ({"DELETE"}, re.compile(r"^/api/notifications/[^/]+$")),  # handlers are scoped to the caller's own rows
 ]
 # Narrow policy-manager exception (existing endpoint RBAC still decides who may write).
 _MANAGER_ALLOW = [

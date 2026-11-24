@@ -1,0 +1,35 @@
+{
+  "summary": "Pre-production check of the Policy Acknowledgement fixes, run as frontend Playwright tests (1920x1080, public URL, local test_database) plus a few API probes. All 4 requested feature areas pass. (1) HR user with an employee record (testpa_ui_hremp, 2 pending): /dashboard loads with stats and chart; /policies shows the pending panel (count 2) and 6 Versions & Publishing panels; /policies/acknowledgements loads. /employees, /attendance, /leave, /audit-logs and /settings each redirect to /policies with the toast 'Policy acknowledgement is required. You have 2 pending policies...'. After reading both policies to the end (checkbox disabled before the read, enabled after a ~3s dwell), the user acknowledged both and got 'Full access restored'. /employees and /audit-logs then opened without logging in again. (2) Draft editor (admin/pass123, policy_leave): the prefilled sections JSON is identical to the stored published sections (5 sections with tables, footer and text). Each bad input shows the red draft-json-error message and disables Save Draft: malformed JSON -> 'Sections JSON is invalid...', '[]' -> 'Sections must be a non-empty JSON list', '[{\"text\":\"x\"}]' -> 'Section 1 needs a \"title\"'. Reusing label 2026.2 -> toast 'This version label was already published; choose a new one'. Saving 2026.3 worked and the history shows a draft. Editing the overview without saving disabled Publish and showed the 'Save the draft before publishing' hint. Discard worked and the history shows 2026.3 as discarded. Nothing was published; policy_leave is still v2026.2. On the server, malformed content via PUT /draft returns 400 (sections given as a string; a section with no title). (3) Employee testpa_ui_emp: the bell badge shows 1 and the list contains only 'TESTPA leave update' (the API returns only the caller's own user_id). Clicking it called PUT /read (200) and cleared the badge. Its /employee/leave link redirects to /employee/policies with the policy toast. DELETE notification -> 403; /employees, /leaves, /attendance -> 403. (4) Regression: opening /employee/attendance redirects to policies. Clicking 'Read / View' without a 2s dwell leaves the policy 'Not yet read'. After one acknowledgement the count is 1; after both, the user returns to /employee/attendance with 'Full access restored'. pytest test_policy_ack_enforcement.py: 8/8 passed.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "startup policy refresh (server.py ~21212) / policy_it data", "issue": "policy_it was published in the app as v1.1 and v1.2 (iteration 105), but at 20:16:17 a code_deploy version 1.0 superseded v1.2, and the policy now shows v1.0 with managed_in_app=False. This most likely happened before fix (5) was added. The fix only protects policies whose managed_in_app flag was set at publish time. Any policy app-published before this deploy has no such flag, so the first deploy with a different code version would still overwrite it. Suggest a one-off backfill: managed_in_app=True when the current policy_version has source='admin_publish'."},
+      {"endpoint": "PUT /api/policies/{id}/draft", "issue": "When content is a plain string, the error says 'sections must be a non-empty list' instead of 'must be an object'. This is cosmetic: the request is still rejected with 400."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "NotificationBell", "issue": "The delete (x) button on each notification is still shown while policies are pending, but the backend now returns 403 for delete. Hide it, or show a clear message, while the gate is active.", "selector": "[data-testid^=notification-item-] delete button", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Employee My Attendance", "issues": ["The 'Rows per page' select shows an empty value; the page shows 10 rows, but the select has no label for it"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_policy_ack_enforcement.py", "/app/test_reports/pytest/pytest_iter106.xml"],
+  "action_items": [
+    "Backfill managed_in_app=True for policies whose current version came from admin_publish. Also decide whether policy_it should go back to v1.2 (it was reverted to code v1.0 locally)",
+    "Optional: hide the notification delete button while policy acknowledgement is pending",
+    "Optional: give the 'Rows per page' select on Employee Attendance a visible value"
+  ],
+  "critical_code_review_comments": [
+    "PolicyVersionPanel useDraftForm resets the form whenever the `policy` or `draft` object reference changes. Any parent refetch (for example onPublished or a policy-list refresh) will silently wipe unsaved edits in an open editor.",
+    "Preserving other content keys is done only on the client ({...draft.content, overview, sections}). Every current policy has only overview and sections, so this could not be tested with extra keys."
+  ],
+  "updated_files": ["/app/test_reports/iteration_106.json"],
+  "success_rate": {"backend": "100% (8/8 pytest + API probes)", "frontend": "100% of requested flows"},
+  "seed_data_creation": "None. A draft v2026.3 was created for policy_leave and discarded; its record remains with status 'discarded'. Acks and views for TESTPA_UI_emp and TESTPA_UI_hremp were deleted afterwards, so both are back to 2 pending. TESTPA_UI_notif_1 was set back to read=false.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Local DB: admin/pass123 works locally (the credentials file says HrAdmin@2109 for production). policy_it is now v1.0 from code_deploy (the app-published v1.1/v1.2 were superseded at 20:16). TESTPA users have 2 pending (policy_leave, policy_it). Reset with: delete policy_ack_records/policy_views for employee_id in [TESTPA_UI_emp, TESTPA_UI_hremp]; set notifications TESTPA_UI_notif_1 read=false."
+}
