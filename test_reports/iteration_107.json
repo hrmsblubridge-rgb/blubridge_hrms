@@ -1,0 +1,20 @@
+{
+  "summary": "Follow-up to iteration_106: pending-policy employee notification delete. PASS. As testpa_ui_emp (2 pending policies), I opened the notification bell and clicked the delete (x) button on the inserted TESTPA_UI_notif_2. DELETE /api/notifications/TESTPA_UI_notif_2 returned 200, the item disappeared, the badge went from 2 to 1 and no toast appeared. Deleting another user's notification (TESTPA_UI_notif_other) returned 404 'Notification not found' and the record stayed in the DB. Restriction still holds: /employee/leave, /employee/attendance and /employee/profile redirect to /employee/policies, and GET /api/leaves returns 403 POLICY_ACKNOWLEDGEMENT_REQUIRED.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "NotificationBell deleteNotif/markAsRead", "issue": "Errors are swallowed by an empty catch {}, so a failed delete would also show no error toast. 'No error toast' therefore proves nothing; I checked success through the network status (200) and the DB instead.", "selector": "[data-testid^='notification-delete-']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/tests/testpa_notif_setup.py"],
+  "action_items": ["Optional: show a toast.error in NotificationBell deleteNotif's catch so failures are visible"],
+  "critical_code_review_comments": ["The allowlist regex ^/api/notifications/[^/]+$ for DELETE is safe because the handler filters by user_id. Note that it also matches any future DELETE route of the form /api/notifications/<word> (e.g. a bulk 'clear-all'). Fine as long as such routes stay scoped to the caller."],
+  "updated_files": ["/app/frontend/src/components/NotificationBell.js (added data-testid notification-delete-{id} to delete button)", "/app/tests/testpa_notif_setup.py"],
+  "success_rate": {"backend": "100% (spot checks)", "frontend": "100%"},
+  "seed_data_creation": "Inserted TESTPA_UI_notif_2 (deleted through the UI) and TESTPA_UI_notif_other (deleted by id afterwards). Pre-existing TESTPA_UI_notif_1 was left in place but is now marked read because of a PUT /read check. No policy ack data was touched (acks=0, still pending).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "testpa_ui_emp (user id TESTPA_UI_user_emp, employee_id TESTPA_UI_emp) still has 2 pending policies. Token is in localStorage key 'blubridge_token'. Use tests/testpa_notif_setup.py insert/check/cleanup for notification fixtures."
+}

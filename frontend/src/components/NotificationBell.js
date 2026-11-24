@@ -168,6 +168,7 @@ const NotificationBell = () => {
                     </div>
                     <button
                       onClick={(e) => { e.stopPropagation(); deleteNotif(notif.id); }}
+                      data-testid={`notification-delete-${notif.id}`}
                       className="p-1 hover:bg-red-50 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5 text-slate-400 hover:text-red-500" />
