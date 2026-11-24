@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
-import { History, ChevronDown, Loader2, Send, Save, Trash2, Ban, RotateCcw } from 'lucide-react';
+import { History, ChevronDown, Loader2, Send, Save, Trash2, Ban, RotateCcw, Eye, PencilLine } from 'lucide-react';
+import { SectionEditor, sectionsProblem } from './SectionEditor';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
@@ -10,14 +11,15 @@ import { formatDate } from '../../lib/dateFormat';
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const errMsg = (e, fb) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fb);
 
-// Returns an error message, or '' when the sections JSON is a valid non-empty list of titled sections.
-const sectionsError = (text) => {
-  let v;
-  try { v = JSON.parse(text || ''); } catch (e) { return `Sections JSON is invalid: ${e.message}`; }
-  if (!Array.isArray(v) || v.length === 0) return 'Sections must be a non-empty JSON list';
-  const bad = v.findIndex((x) => !x || typeof x !== 'object' || typeof x.title !== 'string' || !x.title.trim());
-  return bad >= 0 ? `Section ${bad + 1} needs a "title"` : '';
-};
+const clone = (v) => JSON.parse(JSON.stringify(v ?? []));
+// Drop blank bullets/rows so empty inputs never reach a published version.
+const cleanSections = (sections) => sections.map((sec) => {
+  const out = { ...sec, title: (sec.title || '').trim() };
+  if (Array.isArray(out.items)) {
+    out.items = out.items.filter((it) => (typeof it === 'string' ? it.trim() : Object.values(it).some((v) => String(v ?? '').trim())));
+  }
+  return out;
+});
 
 const STATUS_STYLE = {
   published: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -52,13 +54,14 @@ const useDraftForm = (policy, draft) => {
       change_summary: src.change_summary || '',
       effective_date: src.effective_date || '',
       overview: src.content?.overview || '',
-      sections: JSON.stringify(src.content?.sections || [], null, 2),
+      sections: clone(src.content?.sections),
     });
   }, [policy, draft]);
   return [form, setForm];
 };
 
-export const PolicyVersionPanel = ({ policy, canEdit, onPublished }) => {
+export const PolicyVersionPanel = ({ policy, canEdit, onPublished, SectionPreview }) => {
+  const [preview, setPreview] = useState(false);
   const [open, setOpen] = useState(false);
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState('');
@@ -82,15 +85,15 @@ export const PolicyVersionPanel = ({ policy, canEdit, onPublished }) => {
     setBusy('');
   };
 
-  const jsonError = form ? sectionsError(form.sections) : '';
+  const sectionError = form ? sectionsProblem(form.sections) : '';
   const unsaved = !!(draft && form && (form.version !== draft.version || form.overview !== (draft.content?.overview || '')
-    || form.sections !== JSON.stringify(draft.content?.sections || [], null, 2)
+    || JSON.stringify(form.sections) !== JSON.stringify(draft.content?.sections || [])
     || (form.change_summary || '') !== (draft.change_summary || '') || (form.effective_date || '') !== (draft.effective_date || '')));
   const saveDraft = () => run('save', async () => {
     await axios.put(`${API}/policies/${policy.id}/draft`, {
       version: form.version, change_summary: form.change_summary, effective_date: form.effective_date,
       // Keep every other existing content key untouched; only overview/sections are edited here.
-      content: { ...(draft?.content || policy.content || {}), overview: form.overview, sections: JSON.parse(form.sections) },
+      content: { ...(draft?.content || policy.content || {}), overview: form.overview, sections: cleanSections(form.sections) },
     });
   }, 'Draft saved (no acknowledgement is triggered)');
 
@@ -129,19 +132,30 @@ export const PolicyVersionPanel = ({ policy, canEdit, onPublished }) => {
                 <Input placeholder="Change summary" value={form.change_summary} onChange={f('change_summary')} data-testid={`draft-summary-${policy.id}`} />
               </div>
               <Textarea rows={3} placeholder="Overview" value={form.overview} onChange={f('overview')} data-testid={`draft-overview-${policy.id}`} />
-              <Textarea rows={8} className={`font-mono text-[12px] ${jsonError ? 'border-red-400' : ''}`} value={form.sections} onChange={f('sections')} data-testid={`draft-sections-${policy.id}`} />
-              {jsonError && <p className="text-[12px] text-red-600" data-testid={`draft-json-error-${policy.id}`}>{jsonError}</p>}
+              <div className="flex items-center gap-1 rounded-full bg-white border border-slate-200 p-0.5 w-fit">
+                <button type="button" onClick={() => setPreview(false)} className={`px-3 py-1 rounded-full text-[12px] flex items-center gap-1 ${!preview ? 'bg-[#063c88] text-white' : 'text-slate-600'}`} data-testid={`draft-mode-edit-${policy.id}`}><PencilLine className="w-3.5 h-3.5" /> Edit sections</button>
+                <button type="button" onClick={() => setPreview(true)} className={`px-3 py-1 rounded-full text-[12px] flex items-center gap-1 ${preview ? 'bg-[#063c88] text-white' : 'text-slate-600'}`} data-testid={`draft-mode-preview-${policy.id}`}><Eye className="w-3.5 h-3.5" /> Preview</button>
+              </div>
+              {preview ? (
+                <div className="space-y-3 rounded-lg bg-white border border-slate-200 p-3" data-testid={`draft-preview-${policy.id}`}>
+                  {form.overview && <p className="text-[14px] text-slate-700 whitespace-pre-line">{form.overview}</p>}
+                  {cleanSections(form.sections).map((sec, i) => <SectionPreview key={i} section={sec} accent="#063c88" />)}
+                </div>
+              ) : (
+                <SectionEditor sections={form.sections} onChange={(sections) => setForm((prev) => ({ ...prev, sections }))} policyId={policy.id} />
+              )}
+              {sectionError && <p className="text-[12px] text-red-600" data-testid={`draft-sections-error-${policy.id}`}>{sectionError}</p>}
               <div className="flex flex-wrap gap-2 justify-end">
                 {draft && (
                   <Button size="sm" variant="outline" onClick={discard} disabled={!!busy} data-testid={`draft-discard-${policy.id}`}>
                     <Trash2 className="w-3.5 h-3.5 mr-1.5" /> Discard
                   </Button>
                 )}
-                <Button size="sm" variant="outline" onClick={saveDraft} disabled={!!busy || !form.version || !!jsonError} data-testid={`draft-save-${policy.id}`}>
+                <Button size="sm" variant="outline" onClick={saveDraft} disabled={!!busy || !form.version || !!sectionError} data-testid={`draft-save-${policy.id}`}>
                   {busy === 'save' ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Save className="w-3.5 h-3.5 mr-1.5" />} Save Draft
                 </Button>
                 {draft && !confirmPublish && (
-                  <Button size="sm" className="bg-[#063c88] hover:bg-[#052d66] text-white" onClick={() => setConfirmPublish(true)} disabled={!!busy || !!jsonError || unsaved} data-testid={`draft-publish-${policy.id}`}>
+                  <Button size="sm" className="bg-[#063c88] hover:bg-[#052d66] text-white" onClick={() => setConfirmPublish(true)} disabled={!!busy || !!sectionError || unsaved} data-testid={`draft-publish-${policy.id}`}>
                     <Send className="w-3.5 h-3.5 mr-1.5" /> Publish v{draft.version}
                   </Button>
                 )}

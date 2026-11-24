@@ -25,8 +25,30 @@ def login(u, p):
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
 
+def comply_with_policies(headers):
+    """When policy-acknowledgement enforcement is on, new employees are (correctly) restricted
+    until they acknowledge their applicable policies. Do that through the real employee flow.
+    Returns True if the expected 403 restriction was observed first."""
+    session = requests.Session()
+    session.headers.update(headers)
+    st = session.get(f"{API}/policy-compliance/status").json()
+    if not st.get("enforcement_enabled") or not st.get("pending_count"):
+        return False
+    r = session.get(f"{API}/employee/asset-requests")
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "POLICY_ACKNOWLEDGEMENT_REQUIRED", r.text
+    for p in st["pending"]:
+        assert session.post(f"{API}/policies/{p['policy_id']}/view", json={"version_id": p["version_id"]}).status_code == 200
+        assert session.post(f"{API}/policies/{p['policy_id']}/acknowledge", json={"version_id": p["version_id"]}).status_code == 200
+    assert session.get(f"{API}/policy-compliance/status").json()["pending_count"] == 0
+    return True
+
+
 @pytest.fixture(scope="module")
 def ctx():
+    # Remove residue of an earlier aborted run (synthetic TEST_AR accounts only).
+    stale = [u["employee_id"] for u in DB.users.find({"username": {"$regex": "^test_ar_emp"}}, {"employee_id": 1})]
+    DB.users.delete_many({"username": {"$regex": "^test_ar_emp"}})
+    DB.employees.delete_many({"id": {"$in": stale}, "full_name": {"$regex": "^TEST_AR"}})
     emps = []
     for i in (1, 2):
         eid = f"TEST_AR_emp{i}_{uuid.uuid4().hex[:5]}"
@@ -38,7 +60,10 @@ def ctx():
         emps.append(eid)
     c = {"emps": emps, "e1": login("test_ar_emp1", "pass123"), "e2": login("test_ar_emp2", "pass123"),
          "hr": login("admin", "pass123"), "sys": login("sysadmin", "pass123"), "off": login("offadmin", "pass123")}
+    c["ack_gate_seen"] = {k: comply_with_policies(c[k]) for k in ("e1", "e2")}
     yield c
+    DB.policy_ack_records.delete_many({"employee_id": {"$in": emps}})
+    DB.policy_views.delete_many({"employee_id": {"$in": emps}})
     rids = [r["request_id"] for r in DB.asset_requests.find({"employee_id": {"$in": emps}}, {"request_id": 1})]
     aids = [a["asset_id"] for a in DB.it_assets.find({"remarks": "TEST_AR"}, {"asset_id": 1})]
     DB.asset_request_history.delete_many({"request_id": {"$in": rids}})

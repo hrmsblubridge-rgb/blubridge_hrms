@@ -7,6 +7,16 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import server  # noqa: E402
+from motor.motor_asyncio import AsyncIOMotorClient  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _db_on_current_loop():
+    # Fixture fix: bind server.db to the event loop of each test (motor clients are loop-bound).
+    original = server.db
+    server.db = AsyncIOMotorClient(os.environ["MONGO_URL"])[os.environ["DB_NAME"]]
+    yield
+    server.db = original
 
 
 @pytest.mark.asyncio

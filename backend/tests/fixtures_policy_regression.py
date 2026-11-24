@@ -33,14 +33,27 @@ def seed(admin_pwd: str, ack: bool):
     for name in DEPTS:
         if not db.departments.find_one({"name": name}):
             db.departments.insert_one({"id": f"PAREG_dept_{uuid.uuid4().hex[:6]}", "name": name, "is_deleted": False, **TAG})
+    for team in sorted({t[4] for t in PEOPLE}):
+        if not db.teams.find_one({"name": team}):
+            db.teams.insert_one({"id": f"PAREG_team_{uuid.uuid4().hex[:6]}", "name": team, "department": "Business & Product",
+                                 "is_deleted": False, **TAG})
     for i, (u, p, name, dept, team, desig) in enumerate(PEOPLE, 1):
         eid = f"PAREG_emp_{i}"
         if u == "user" and os.environ.get("PAREG_USER_PWD"):
             p = os.environ["PAREG_USER_PWD"]
-        db.employees.insert_one({"id": eid, "emp_id": f"PAREG{i:03d}", "custom_employee_id": f"PAREG{i:03d}",
+        code = "EMP0055" if u == "test.employee" else f"PAREG{i:03d}"  # EMP0055 = legacy suite's sample employee
+        db.employees.insert_one({"id": eid, "emp_id": code, "custom_employee_id": code,
                                  "full_name": name, "department": dept, "team": team, "designation": desig,
                                  "employee_status": "Active", "is_deleted": False,
-                                 "official_email": f"{u}@pareg.invalid", "created_at": NOW, **TAG})
+                                 "official_email": f"{u}@pareg.invalid", "created_at": NOW,
+                                 "date_of_birth": (datetime.now() + timedelta(days=3 + i)).strftime("1995-%m-%d"),
+                                 "avatar": f"https://example.invalid/pareg/{i}.png", **TAG})
+        # Two attendance days so company-wide admin views have multi-employee data
+        for d in ("10-08-2026", "11-08-2026"):
+            db.attendance.insert_one({"id": f"PAREG_att_{i}_{d}", "employee_id": eid, "emp_name": name, "date": d,
+                                      "check_in": "10:00 AM", "check_in_24h": "10:00", "check_out": "07:00 PM",
+                                      "check_out_24h": "19:00", "status": "Present", "total_hours": "9h 0m",
+                                      "total_hours_decimal": 9.0, "source": "biometric", **TAG})
         db.users.insert_one({"id": f"PAREG_user_{i}", "username": u, "email": f"{u}@pareg.invalid",
                              "password_hash": H(p), "name": name, "role": "employee", "employee_id": eid,
                              "department": dept, "team": team, "is_active": True, "onboarding_status": "approved",
@@ -65,6 +78,8 @@ def clean(quiet=False):
         "users": db.users.delete_many(TAG).deleted_count,
         "employees": db.employees.delete_many(TAG).deleted_count,
         "departments": db.departments.delete_many(TAG).deleted_count,
+        "teams": db.teams.delete_many(TAG).deleted_count,
+        "attendance": db.attendance.delete_many(TAG).deleted_count,
     }
     db.users.update_one({"username": "admin"}, {"$set": {"password_hash": H("pass123")}})
     if not quiet:

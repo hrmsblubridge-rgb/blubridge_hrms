@@ -668,7 +668,7 @@ const Policies = () => {
                   <AdminApplicabilityEditor policy={p} departments={departments} onSave={saveApplicability} />
                 )}
                 {isAdmin && enforcement && (
-                  <PolicyVersionPanel policy={p} canEdit={isHR} onPublished={fetchPolicies} />
+                  <PolicyVersionPanel policy={p} canEdit={isHR} onPublished={fetchPolicies} SectionPreview={SectionBlock} />
                 )}
                 <PolicyDocument
                   policy={p}
