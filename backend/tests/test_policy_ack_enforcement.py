@@ -81,6 +81,7 @@ def env():
     db.policy_ack_records.delete_many({"employee_id": {"$in": test_emp}})
     db.policy_acknowledgements.delete_many({"employee_id": {"$in": test_emp}})
     db.policy_views.delete_many({"employee_id": {"$in": test_emp}})
+    db.audit_logs.delete_many({"user_id": {"$in": [f"{PFX}_user_{k}_{RUN}" for k in users]}})
     db.policy_versions.delete_many({"policy_id": {"$in": [POL_ALL, POL_DEPT]}})
     db.policies.delete_many({"id": {"$in": [POL_ALL, POL_DEPT]}})
     uids = [f"{PFX}_user_{k}_{RUN}" for k in users]
@@ -151,7 +152,7 @@ def test_existing_employee_v2_draft_then_publish(env):
     hr = env["hr"]
     v1 = db.policies.find_one({"id": POL_ALL})["current_version_id"]
     assert hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": "2.0", "content": {
-        "overview": "v2", "sections": []}}).status_code == 200
+        "overview": "v2", "sections": [{"title": "T"}]}}).status_code == 200
     assert _status(s)["pending_count"] == 0 and not _blocked(s.get(f"{BASE}/employee/attendance"))
     assert hr.post(f"{BASE}/policies/{POL_ALL}/publish", json={"expected_current_version_id": v1}).status_code == 200
     # Same (stale) session is restricted on the very next protected request
@@ -166,7 +167,7 @@ def test_existing_employee_v2_draft_then_publish(env):
     r = s.post(f"{BASE}/policies/{POL_ALL}/acknowledge", json={"version_id": v1})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "POLICY_VERSION_STALE"
     # Concurrent publish with an outdated expectation is rejected
-    hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": "2.1", "content": {"overview": "x", "sections": []}})
+    hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": "2.1", "content": {"overview": "x", "sections": [{"title": "T"}]}})
     assert hr.post(f"{BASE}/policies/{POL_ALL}/publish", json={"expected_current_version_id": v1}).status_code == 409
     hr.delete(f"{BASE}/policies/{POL_ALL}/draft")
     _ack_all(s)
@@ -193,7 +194,7 @@ def test_applicability_transfer_and_removal(env):
                   "applicable_departments": [DEPT_A["id"]]}).status_code == 200
     assert not _blocked(s.get(f"{BASE}/employee/attendance"))
     # Withdrawn policy stops blocking; restore brings it back
-    hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": "3.0", "content": {"overview": "v3", "sections": []}})
+    hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": "3.0", "content": {"overview": "v3", "sections": [{"title": "T"}]}})
     hr.post(f"{BASE}/policies/{POL_ALL}/publish", json={})
     assert _blocked(s.get(f"{BASE}/employee/attendance"))
     assert hr.post(f"{BASE}/policies/{POL_ALL}/withdraw", json={"reason": "QA"}).status_code == 200
@@ -234,21 +235,93 @@ def test_legacy_acknowledgements(env):
     s = _login(env["users"]["new"][0])
     _ack_all(s)
     emp = env["users"]["new"][1]
-    cutoff = (datetime.now(IST) - timedelta(days=10)).isoformat()
-    db.policies.update_one({"id": POL_DEPT}, {"$set": {"legacy_ack_cutoff": cutoff}})
+    pol = db.policies.find_one({"id": POL_DEPT})
     db.policy_ack_records.delete_many({"policy_id": POL_DEPT, "employee_id": emp})
-    # Legacy ack recorded BEFORE the current content went live → not trusted
-    db.policy_acknowledgements.insert_one({"id": f"{PFX}_legacy_{RUN}", "policy_id": POL_DEPT, "employee_id": emp,
-                                           "acknowledged_at": (datetime.now(IST) - timedelta(days=20)).isoformat()})
+    lid = f"{PFX}_legacy_{RUN}"
+    # Timestamp-only legacy ack (even AFTER publication) is not evidence of the exact content
+    db.policy_acknowledgements.insert_one({"id": lid, "policy_id": POL_DEPT, "employee_id": emp,
+                                           "acknowledged_at": datetime.now(IST).isoformat()})
     assert POL_DEPT in {p["policy_id"] for p in _status(s)["pending"]}
-    # Legacy ack AFTER the cutoff → recognised, without rewriting the legacy row
-    db.policy_acknowledgements.update_one({"id": f"{PFX}_legacy_{RUN}"},
-                                          {"$set": {"acknowledged_at": datetime.now(IST).isoformat()}})
-    assert _status(s)["pending_count"] == 0
-    assert "policy_version_id" not in db.policy_acknowledgements.find_one({"id": f"{PFX}_legacy_{RUN}"})
-    # A newly published version never inherits the legacy ack
+    # Version label without a content hash is still not enough
+    db.policy_acknowledgements.update_one({"id": lid}, {"$set": {"policy_version": pol["version"]}})
+    assert POL_DEPT in {p["policy_id"] for p in _status(s)["pending"]}
+    # Wrong hash rejected; exact version + content hash recognised
+    db.policy_acknowledgements.update_one({"id": lid}, {"$set": {"policy_content_hash": "deadbeef"}})
+    assert POL_DEPT in {p["policy_id"] for p in _status(s)["pending"]}
+    db.policy_acknowledgements.update_one({"id": lid}, {"$set": {"policy_content_hash": pol["current_content_hash"]}})
+    assert POL_DEPT not in {p["policy_id"] for p in _status(s)["pending"]}
+    legacy = db.policy_acknowledgements.find_one({"id": lid})
+    assert "policy_version_id" not in legacy  # never rewritten
+    # A newly published version never inherits a legacy ack
     hr = env["hr"]
-    hr.put(f"{BASE}/policies/{POL_DEPT}/draft", json={"version": "1.5", "content": {"overview": "n", "sections": []}})
-    hr.post(f"{BASE}/policies/{POL_DEPT}/publish", json={})
+    hr.put(f"{BASE}/policies/{POL_DEPT}/draft", json={"version": "1.5", "content": {"overview": "n", "sections": [{"title": "T"}]}})
+    assert hr.post(f"{BASE}/policies/{POL_DEPT}/publish", json={}).status_code == 200
     assert POL_DEPT in {p["policy_id"] for p in _status(s)["pending"]}
+    assert db.policy_acknowledgements.find_one({"id": lid}) == legacy
+    _ack_all(s)
+
+
+def test_draft_validation_and_content_preservation(env):
+    hr = env["hr"]
+    db.policies.update_one({"id": POL_ALL}, {"$set": {"content.extra_note": "keep-me"}})
+    for bad in ({"sections": []}, {"sections": "nope"}, {"sections": [{"text": "no title"}]},
+                {"sections": [{"title": "T", "table": {"headers": ["a"], "rows": "x"}}]}, "not-an-object"):
+        r = hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": "8.0", "content": bad})
+        assert r.status_code == 400, (bad, r.text)
+    cur = db.policies.find_one({"id": POL_ALL})
+    r = hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": cur["version"], "content": {"sections": [{"title": "T"}]}})
+    assert r.status_code == 400  # re-using the published label
+    r = hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": "8.0", "content": {
+        "overview": "o", "sections": [{"title": "T", "text": "line1\nline2", "items": ["a"], "table": {"headers": ["h"], "rows": [["c"]]}}]}})
+    assert r.status_code == 200 and r.json()["content"]["extra_note"] == "keep-me"
+    assert r.json()["content"]["sections"][0]["text"] == "line1\nline2"
+    # Draft save leaves the published version untouched
+    after = db.policies.find_one({"id": POL_ALL})
+    assert after["current_version_id"] == cur["current_version_id"] and after["content"] == cur["content"]
+    hr.delete(f"{BASE}/policies/{POL_ALL}/draft")
+    assert db.policy_versions.find_one({"policy_id": POL_ALL, "version": "8.0"})["status"] == "discarded"
+
+
+def test_manager_exception_is_narrow(env):
+    hremp = _login(env["users"]["hremp"][0])
+    hr = env["hr"]
+    hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": "9.0", "content": {"sections": [{"title": "T"}]}})
+    hr.post(f"{BASE}/policies/{POL_ALL}/publish", json={})
+    assert _status(hremp)["pending_count"] > 0
+    for path in ("/dashboard/stats", "/departments", "/policies", f"/policies/{POL_ALL}/versions",
+                 "/admin/policy-acknowledgements/summary", "/auth/me", "/notifications"):
+        assert not _blocked(hremp.get(f"{BASE}{path}")), path
+    assert _blocked(hremp.post(f"{BASE}/admin/policy-acknowledgement/send-test", json={}))
+    assert _blocked(hremp.post(f"{BASE}/admin/policy-acknowledgement/run-now", json={}))
+    assert _blocked(hremp.put(f"{BASE}/admin/policy-acknowledgement/settings", json={}))
+    for path in ("/employees", "/attendance", "/leaves", "/holidays", "/audit-logs", "/settings/designations"):
+        assert _blocked(hremp.get(f"{BASE}{path}")), path
+    # Recovery: the pending HR-employee can still correct applicability (audited)
+    r = hremp.put(f"{BASE}/policies/{POL_DEPT}", json={"applicability_mode": "selected", "applicable_departments": [DEPT_A["id"]]})
+    assert r.status_code == 200
+    assert db.audit_logs.find_one({"user_id": f"{PFX}_user_hremp_{RUN}", "action": "policy_ack_manager_exception"})
+    _ack_all(hremp)
+
+
+def test_notifications_exception_scope(env):
+    s = _login(env["users"]["old"][0])
+    hr = env["hr"]
+    hr.put(f"{BASE}/policies/{POL_ALL}/draft", json={"version": "10.0", "content": {"sections": [{"title": "T"}]}})
+    hr.post(f"{BASE}/policies/{POL_ALL}/publish", json={})
+    assert _status(s)["pending_count"] > 0
+    mine, other = f"{PFX}_n_mine_{RUN}", f"{PFX}_n_other_{RUN}"
+    db.notifications.insert_many([
+        {"id": mine, "user_id": f"{PFX}_user_old_{RUN}", "title": "t", "message": f"{PFX} mine", "read": False,
+         "created_at": datetime.now(IST).isoformat()},
+        {"id": other, "user_id": f"{PFX}_user_new_{RUN}", "title": "t", "message": f"{PFX} other", "read": False,
+         "created_at": datetime.now(IST).isoformat()}])
+    try:
+        ids = {n["id"] for n in s.get(f"{BASE}/notifications").json()}
+        assert mine in ids and other not in ids
+        assert s.put(f"{BASE}/notifications/{other}/read").status_code == 404
+        assert s.put(f"{BASE}/notifications/{mine}/read").status_code == 200
+        assert _blocked(s.delete(f"{BASE}/notifications/{mine}"))
+        assert _blocked(s.get(f"{BASE}/employee/profile"))
+    finally:
+        db.notifications.delete_many({"id": {"$in": [mine, other]}})
     _ack_all(s)

@@ -10,6 +10,15 @@ import { formatDate } from '../../lib/dateFormat';
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const errMsg = (e, fb) => (typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : fb);
 
+// Returns an error message, or '' when the sections JSON is a valid non-empty list of titled sections.
+const sectionsError = (text) => {
+  let v;
+  try { v = JSON.parse(text || ''); } catch (e) { return `Sections JSON is invalid: ${e.message}`; }
+  if (!Array.isArray(v) || v.length === 0) return 'Sections must be a non-empty JSON list';
+  const bad = v.findIndex((x) => !x || typeof x !== 'object' || typeof x.title !== 'string' || !x.title.trim());
+  return bad >= 0 ? `Section ${bad + 1} needs a "title"` : '';
+};
+
 const STATUS_STYLE = {
   published: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   draft: 'bg-sky-50 text-sky-700 border-sky-200',
@@ -73,12 +82,15 @@ export const PolicyVersionPanel = ({ policy, canEdit, onPublished }) => {
     setBusy('');
   };
 
+  const jsonError = form ? sectionsError(form.sections) : '';
+  const unsaved = !!(draft && form && (form.version !== draft.version || form.overview !== (draft.content?.overview || '')
+    || form.sections !== JSON.stringify(draft.content?.sections || [], null, 2)
+    || (form.change_summary || '') !== (draft.change_summary || '') || (form.effective_date || '') !== (draft.effective_date || '')));
   const saveDraft = () => run('save', async () => {
-    let sections;
-    try { sections = JSON.parse(form.sections || '[]'); } catch (_) { throw { response: { data: { detail: 'Sections must be valid JSON' } } }; }
     await axios.put(`${API}/policies/${policy.id}/draft`, {
       version: form.version, change_summary: form.change_summary, effective_date: form.effective_date,
-      content: { overview: form.overview, sections },
+      // Keep every other existing content key untouched; only overview/sections are edited here.
+      content: { ...(draft?.content || policy.content || {}), overview: form.overview, sections: JSON.parse(form.sections) },
     });
   }, 'Draft saved (no acknowledgement is triggered)');
 
@@ -117,22 +129,24 @@ export const PolicyVersionPanel = ({ policy, canEdit, onPublished }) => {
                 <Input placeholder="Change summary" value={form.change_summary} onChange={f('change_summary')} data-testid={`draft-summary-${policy.id}`} />
               </div>
               <Textarea rows={3} placeholder="Overview" value={form.overview} onChange={f('overview')} data-testid={`draft-overview-${policy.id}`} />
-              <Textarea rows={8} className="font-mono text-[12px]" value={form.sections} onChange={f('sections')} data-testid={`draft-sections-${policy.id}`} />
+              <Textarea rows={8} className={`font-mono text-[12px] ${jsonError ? 'border-red-400' : ''}`} value={form.sections} onChange={f('sections')} data-testid={`draft-sections-${policy.id}`} />
+              {jsonError && <p className="text-[12px] text-red-600" data-testid={`draft-json-error-${policy.id}`}>{jsonError}</p>}
               <div className="flex flex-wrap gap-2 justify-end">
                 {draft && (
                   <Button size="sm" variant="outline" onClick={discard} disabled={!!busy} data-testid={`draft-discard-${policy.id}`}>
                     <Trash2 className="w-3.5 h-3.5 mr-1.5" /> Discard
                   </Button>
                 )}
-                <Button size="sm" variant="outline" onClick={saveDraft} disabled={!!busy || !form.version} data-testid={`draft-save-${policy.id}`}>
+                <Button size="sm" variant="outline" onClick={saveDraft} disabled={!!busy || !form.version || !!jsonError} data-testid={`draft-save-${policy.id}`}>
                   {busy === 'save' ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Save className="w-3.5 h-3.5 mr-1.5" />} Save Draft
                 </Button>
                 {draft && !confirmPublish && (
-                  <Button size="sm" className="bg-[#063c88] hover:bg-[#052d66] text-white" onClick={() => setConfirmPublish(true)} disabled={!!busy} data-testid={`draft-publish-${policy.id}`}>
+                  <Button size="sm" className="bg-[#063c88] hover:bg-[#052d66] text-white" onClick={() => setConfirmPublish(true)} disabled={!!busy || !!jsonError || unsaved} data-testid={`draft-publish-${policy.id}`}>
                     <Send className="w-3.5 h-3.5 mr-1.5" /> Publish v{draft.version}
                   </Button>
                 )}
               </div>
+              {draft && unsaved && <p className="text-[12px] text-amber-700 text-right" data-testid={`draft-unsaved-${policy.id}`}>Save the draft before publishing — only the saved draft is published.</p>}
               {draft && confirmPublish && (
                 <div className="flex flex-wrap items-center gap-2 justify-end text-[12.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2" data-testid={`draft-publish-confirm-${policy.id}`}>
                   Publishing v{draft.version} requires every applicable employee to acknowledge it before using other modules.

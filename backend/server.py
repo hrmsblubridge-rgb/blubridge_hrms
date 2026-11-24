@@ -16757,6 +16757,10 @@ HIDDEN_POLICIES: set = {"policy_research_hr"}
 # documents like the IT and Communication Policy and the Admin Induction.
 GLOBAL_POLICIES = {"policy_it", "policy_admin_induction"}
 
+# Fields owned by admins / the versioning system — never reset by the code-side policy refresh.
+_POLICY_ADMIN_FIELDS = ("applicability_mode", "applicable_departments", "withdrawn", "withdrawn_reason",
+                        "current_version_id", "version_published_at", "current_content_hash", "managed_in_app")
+
 async def _resolve_dept_names(dept_ids: list) -> set:
     """Resolve Settings→Department IDs to their current names (match target for
     employee.department, which is stored as a name). Robust to renames."""
@@ -21201,14 +21205,16 @@ async def ensure_indexes():
         from datetime import datetime as _dt
         _now = get_ist_now().isoformat()
         for _p in COMPANY_POLICIES:
-            _existing = await db.policies.find_one({"id": _p["id"]}, {"_id": 0, "version": 1, "managed_in_app": 1})
+            _existing = await db.policies.find_one({"id": _p["id"]}, {"_id": 0, "content": 0})
             if not _existing:
                 await db.policies.insert_one({**_p, "created_at": _now, "updated_at": _now})
                 print(f"Seeded policy: {_p['id']}")
             elif _existing.get("version") != _p.get("version") and not _existing.get("managed_in_app"):
+                # Keep admin-owned state (applicability, withdrawal, version pointer) across deploys.
+                _keep = {k: _existing[k] for k in _POLICY_ADMIN_FIELDS if k in _existing}
                 await db.policies.replace_one(
                     {"id": _p["id"]},
-                    {**_p, "created_at": _existing.get("created_at", _now), "updated_at": _now},
+                    {**_p, **_keep, "created_at": _existing.get("created_at", _now), "updated_at": _now},
                 )
                 print(f"Refreshed policy: {_p['id']} → v{_p.get('version')}")
     except Exception as e:

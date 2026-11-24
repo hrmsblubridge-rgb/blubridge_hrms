@@ -11,6 +11,8 @@ Collections (additive):
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import time
@@ -27,6 +29,10 @@ CACHE_TTL_SECONDS = 60
 
 _deps: dict = {}
 _clear_cache: dict = {}  # employee_id -> (epoch, department, ts) — only "no pending" results are cached
+
+
+def content_hash(content) -> str:
+    return hashlib.sha256(json.dumps(content or {}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def enabled() -> bool:
@@ -55,7 +61,8 @@ _EMPLOYEE_ALLOW = [
 # Narrow policy-manager exception (existing endpoint RBAC still decides who may write).
 _MANAGER_ALLOW = [
     ({"*"}, re.compile(r"^/api/policies(/.*)?$")),
-    ({"*"}, re.compile(r"^/api/admin/policy-acknowledgements?(/.*)?$")),
+    ({"GET"}, re.compile(r"^/api/admin/policy-acknowledgements(/summary)?$")),
+    ({"GET"}, re.compile(r"^/api/admin/policy-acknowledgement/(settings|preview)$")),
     ({"GET"}, re.compile(r"^/api/dashboard(/.*)?$")),
     ({"GET"}, re.compile(r"^/api/(departments|teams)$")),
 ]
@@ -74,8 +81,9 @@ def _employee_path_allowed(request: Request) -> bool:
 
 async def current_ack_lookup(policy: dict, employee_ids: list) -> dict:
     """{employee_id: acknowledged_at} for acks that satisfy the policy's CURRENT published version.
-    Version-specific acks live in `policy_ack_records`; legacy version-less rows in
-    `policy_acknowledgements` count only if recorded after the current content went live."""
+    Version-specific acks live in `policy_ack_records`. A legacy row in `policy_acknowledgements`
+    counts ONLY when it carries explicit evidence of the exact content (version label AND content
+    hash equal to the current version). Timestamps alone are never accepted as evidence."""
     db, pid = _deps["db"], policy["id"]
     ids = [e for e in employee_ids if e]
     if not ids:
@@ -86,10 +94,11 @@ async def current_ack_lookup(policy: dict, employee_ids: list) -> dict:
                                                        {"_id": 0, "employee_id": 1, "acknowledged_at": 1}):
             out[a["employee_id"]] = a.get("acknowledged_at")
         return out
-    cutoff = policy.get("legacy_ack_cutoff")
-    if cutoff:
+    chash = policy.get("current_content_hash")
+    if chash and policy.get("version"):
         async for a in db.policy_acknowledgements.find(
-                {"policy_id": pid, "employee_id": {"$in": ids}, "acknowledged_at": {"$gte": cutoff}},
+                {"policy_id": pid, "employee_id": {"$in": ids}, "policy_version": policy["version"],
+                 "policy_content_hash": chash},
                 {"_id": 0, "employee_id": 1, "acknowledged_at": 1}):
             out[a["employee_id"]] = a.get("acknowledged_at")
     async for a in db.policy_ack_records.find(
@@ -205,15 +214,42 @@ async def startup_sync():
             "id": vid, "policy_id": p["id"], "version": p.get("version"), "name": p.get("name"),
             "category": p.get("category"), "applicable_to": p.get("applicable_to"),
             "effective_date": p.get("effective_date"), "content": p.get("content"),
-            "status": "published", "source": "legacy_baseline" if baseline else "code_deploy",
+            "content_hash": content_hash(p.get("content")), "status": "published", "source": "legacy_baseline" if baseline else "code_deploy",
             "published_at": published_at, "published_by": "system", "created_at": now,
         })
         await db.policies.update_one({"id": p["id"]}, {"$set": {
             "current_version_id": vid, "version_published_at": published_at,
-            "legacy_ack_cutoff": published_at if baseline else None}})
+            "current_content_hash": content_hash(p.get("content"))}})
         changed = True
     if changed:
         await bump_epoch()
+
+
+def _validate_content(content) -> dict:
+    """Reject malformed policy content before it can be saved or published."""
+    def bad(msg):
+        raise HTTPException(status_code=400, detail=f"Invalid policy content: {msg}")
+    if not isinstance(content, dict):
+        bad("must be an object")
+    if not isinstance(content.get("overview", ""), str):
+        bad("overview must be text")
+    sections = content.get("sections")
+    if not isinstance(sections, list) or not sections:
+        bad("sections must be a non-empty list")
+    for i, sec in enumerate(sections, 1):
+        if not isinstance(sec, dict) or not isinstance(sec.get("title"), str) or not sec["title"].strip():
+            bad(f"section {i} needs a title")
+        for k in ("text", "footer"):
+            if k in sec and not isinstance(sec[k], str):
+                bad(f"section {i} {k} must be text")
+        if "items" in sec and not isinstance(sec["items"], list):
+            bad(f"section {i} items must be a list")
+        t = sec.get("table")
+        if t is not None and not (isinstance(t, dict) and isinstance(t.get("headers"), list)
+                                  and isinstance(t.get("rows"), list)
+                                  and all(isinstance(r, list) for r in t["rows"])):
+            bad(f"section {i} table needs headers and rows lists")
+    return content
 
 
 # ---------------------------------------------------------------- routes
@@ -286,10 +322,11 @@ def register(api_router, deps: dict):
         content = body.get("content")
         if not version:
             raise HTTPException(status_code=400, detail="Version label is required")
-        if not isinstance(content, dict) or not isinstance(content.get("sections", []), list):
-            raise HTTPException(status_code=400, detail="Content must include an overview and a sections list")
-        if version == p.get("version"):
-            raise HTTPException(status_code=400, detail="New version label must differ from the published version")
+        content = _validate_content({**(p.get("content") or {}), **(content if isinstance(content, dict) else {"sections": None})})
+        if await db.policy_versions.find_one({"policy_id": policy_id, "version": version,
+                                              "status": {"$in": ["published", "superseded"]}}, {"_id": 1}) \
+                or version == p.get("version"):
+            raise HTTPException(status_code=400, detail="This version label was already published; choose a new one")
         now = get_ist_now().isoformat()
         fields = {"version": version, "content": content, "change_summary": (body.get("change_summary") or "").strip(),
                   "effective_date": body.get("effective_date") or p.get("effective_date"),
@@ -323,6 +360,7 @@ def register(api_router, deps: dict):
         draft = await db.policy_versions.find_one({"policy_id": policy_id, "status": "draft"}, {"_id": 0})
         if not draft:
             raise HTTPException(status_code=400, detail="No draft to publish")
+        _validate_content(draft.get("content"))
         expected = body.get("expected_current_version_id")
         if expected is not None and expected != p.get("current_version_id"):
             raise HTTPException(status_code=409, detail="Another version was published meanwhile. Reload and review.")
@@ -332,7 +370,8 @@ def register(api_router, deps: dict):
             {"id": policy_id, "current_version_id": p.get("current_version_id")},
             {"$set": {"content": draft["content"], "version": draft["version"],
                       "effective_date": draft.get("effective_date"), "current_version_id": draft["id"],
-                      "version_published_at": now, "legacy_ack_cutoff": None, "managed_in_app": True,
+                      "version_published_at": now, "current_content_hash": content_hash(draft["content"]),
+                      "managed_in_app": True,
                       "updated_at": now}})
         if not res.modified_count:
             raise HTTPException(status_code=409, detail="Another version was published meanwhile. Reload and review.")
@@ -387,6 +426,7 @@ async def acknowledge(policy: dict, body: dict, request: Request, current_user: 
     doc = {
         "id": str(uuid.uuid4()), "policy_id": pid, "policy_name": policy.get("name"),
         "policy_version_id": vid, "policy_version": policy.get("version"),
+        "policy_content_hash": policy.get("current_content_hash"),
         "employee_id": emp_id, "employee_name": emp.get("full_name") or current_user.get("name") or "",
         "employee_code": emp.get("custom_employee_id"), "department": emp.get("department"),
         "team": emp.get("team"), "designation": emp.get("designation"),

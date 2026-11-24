@@ -355,7 +355,7 @@ const Dashboard = () => {
       setAttendanceDetails(records.filter(predicate));
     } catch (error) {
       console.error('Failed to fetch attendance details:', error);
-      toast.error('Failed to load attendance details');
+      toast.error(error?.response?.data?.code === 'POLICY_ACKNOWLEDGEMENT_REQUIRED' ? error.response.data.detail : 'Failed to load attendance details');
     } finally {
       setLoadingDetails(false);
     }
