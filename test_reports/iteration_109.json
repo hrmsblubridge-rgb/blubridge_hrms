@@ -1,0 +1,34 @@
+{
+  "summary": "Frontend retest of the iteration_108 fixes in the policy_leave Versions & Publishing editor, logged in as admin / pass123 on the local test_database. All 3 fixes work. (1) Confirm bar: after saving v2026.9, Publish opened the bar. Editing section 0's title closed the bar; Publish became disabled and the unsaved hint showed. After saving again and reopening the bar, clearing section 1's title closed the bar; Publish was disabled and 'Section 2 needs a title' showed. Editing the overview also closed the bar. A forced click on the disabled Publish did not reopen it. Reverting an edit brings back the clean state and enables Publish again. Cancel closes the bar. Confirm was never clicked. While the form had edits or errors the bar always closed, so draft-publish-confirm-btn could not be reached: PASS. (2) Clearing a title adds the border-red-400 class to that input and shows 'A section title is required.' (section-policy_leave-1-title-error) 12px below it. Only that one section shows an error, the bottom summary still shows, and Save Draft is disabled: PASS. (3) Leave rows: on a new section, the 'Leave rows' button (section-policy_leave-5-add-leave-rows) adds the 'Rows (type · days · description)' editor. 3 rows were added and 1 deleted; the remaining 2 keep the right values. The Bullets button disappears while the Rows part exists. Preview shows a Type/Days/Description table with 2 rows and days badges. Going back to Edit keeps the rows: PASS. NEW HIGH bug found: if the first leave row has an empty Type (with Days or Description filled), the Preview crashes the whole app to a blank page. The browser error is 'Objects are not valid as a React child'. The draft was not saved in that state. Also still open: deleting every row turns the part into a Bullets editor. Finally the draft was discarded ('Draft discarded' toast). The API confirms policy_leave is still v2026.2 published, with 5 sections and section 0 titled 'Operating Framework'.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Policies.js SectionBlock (used for draft Preview and the published policy view)", "issue": "isLeaveTable = section.items[0]?.type is a truthiness check. If the first leave row has an empty type but days or description filled, cleanSections keeps the row. SectionBlock then takes the bullets branch and renders the object as <span>{item}</span>. React throws 'Objects are not valid as a React child (found: object with keys {type, days, description})' and the whole page goes blank (body text length 0). If such a draft is saved and published, the Policies page would crash for every employee. Repro: add a section, click Leave rows, fill only Days=3 and Description, then click Preview.", "selector": "[data-testid='section-policy_leave-{i}-items-0-type'] empty + [data-testid='draft-mode-preview-policy_leave']", "priority": "HIGH"},
+      {"component": "SectionEditor LeaveRowsEditor", "issue": "Deleting every leave row turns the part into a Bullets editor: the label becomes 'BULLETS' and 'Add bullet' adds a string textarea. This happens because isLeaveRows depends on items[0]. Still open from iteration_108.", "selector": "[data-testid='section-policy_leave-{i}-items-add']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Policies > Versions & Publishing draft editor", "issues": [
+        "The red border on an empty title is only border-red-400. While the field has focus, the dark focus ring makes it hard to see (06_inline_title_error.png). The inline red text is clear.",
+        "The Effective date field still uses the browser's native date input instead of the shadcn Calendar."
+      ]}
+    ]
+  },
+  "test_report_links": ["/app/test_reports/policy_editor_screenshots/"],
+  "action_items": [
+    "HIGH: Make SectionBlock decide on leave-table mode with typeof items[0] === 'object' (or items.some(it => typeof it === 'object')), not items[0]?.type. Optionally validate in sectionsProblem that every leave row has a Type, so Save and Publish are blocked.",
+    "LOW: Keep the Rows editor when all rows are deleted, for example by storing the part kind or dropping the items key when the list is empty."
+  ],
+  "critical_code_review_comments": [
+    "Policies.js:35 isLeaveTable truthiness check combined with line 124 {item} renders a raw object, which crashes the app (see ui_bugs). This also applies to the published policy view for employees.",
+    "Days from LeaveRowsEditor is saved as a string, with no check that it is a number.",
+    "useDraftForm still resets the form whenever the policy or draft object changes, so a parent re-fetch would silently drop unsaved edits."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (frontend only)", "frontend": "90% (all 3 requested fixes pass; 1 new HIGH crash in preview for a row with an empty type)"},
+  "test_credentials": "admin / pass123 works on the local test_database. /app/memory/test_credentials.md pins admin / HrAdmin@2109 for another environment.",
+  "seed_data_creation": "Created draft v2026.9 on policy_leave (summary 'TEST_ retest iteration 109'), including a saved title edit 'Operating Framework X', then discarded it. It now shows in the history as discarded. Nothing was published. Published v2026.2 is unchanged (checked by API).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "policy_leave is the 'Notice – List of Holidays' policy with 5 sections. History: v2026.9 discarded x2, v2026.3 discarded, v2026.2 published. Testids follow section-policy_leave-{i}-*; leave rows use -items-{k}-type/days/desc/delete and -items-add. To retest the crash: in a new section click Leave rows, fill only days, then Preview. Do NOT save in that state. Screenshots are copied from /root/.emergent/automation_output/<run>/ and converted to PNG with PIL."
+}

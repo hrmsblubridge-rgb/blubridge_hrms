@@ -32,7 +32,7 @@ const FALLBACK_THEME = { icon: FileText, accent: '#475569', tint: 'slate', label
 // Render a single section as a fully-expanded panel — NO accordion / toggle.
 const SectionBlock = ({ section, accent }) => {
   const hasItems = Array.isArray(section.items) && section.items.length > 0;
-  const isLeaveTable = hasItems && section.items[0]?.type;
+  const isLeaveTable = hasItems && typeof section.items[0] === 'object' && section.items[0] !== null;
   const tableData = section.table;
 
   return (

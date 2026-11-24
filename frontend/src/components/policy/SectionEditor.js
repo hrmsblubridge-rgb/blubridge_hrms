@@ -8,7 +8,10 @@ const isLeaveRows = (items) => Array.isArray(items) && items.length > 0 && typeo
 export const sectionsProblem = (sections) => {
   if (!Array.isArray(sections) || sections.length === 0) return 'Add at least one section';
   const i = sections.findIndex((s) => !String(s.title || '').trim());
-  return i >= 0 ? `Section ${i + 1} needs a title` : '';
+  if (i >= 0) return `Section ${i + 1} needs a title`;
+  const j = sections.findIndex((s) => isLeaveRows(s.items) && s.items.some((r) => !String(r.type || '').trim()
+    && (String(r.days ?? '').trim() || String(r.description || '').trim())));
+  return j >= 0 ? `Section ${j + 1}: every leave row needs a type` : '';
 };
 
 const Part = ({ label, onRemove, children, testid }) => (
@@ -130,7 +133,7 @@ const SectionCard = ({ section, index, total, onChange, onMove, onDelete, testid
       {section.items !== undefined && (
         <Part label={isLeaveRows(section.items) ? 'Rows (type · days · description)' : 'Bullets'} onRemove={() => drop('items')} testid={`${testid}-items`}>
           {isLeaveRows(section.items)
-            ? <LeaveRowsEditor items={section.items} onChange={(items) => update({ items })} testid={`${testid}-items`} />
+            ? <LeaveRowsEditor items={section.items} onChange={(items) => (items.length ? update({ items }) : drop('items'))} testid={`${testid}-items`} />
             : <ListEditor items={section.items} onChange={(items) => update({ items })} testid={`${testid}-items`} />}
         </Part>
       )}

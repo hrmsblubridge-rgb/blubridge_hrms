@@ -245,6 +245,12 @@ def _validate_content(content) -> dict:
                 bad(f"section {i} {k} must be text")
         if "items" in sec and not isinstance(sec["items"], list):
             bad(f"section {i} items must be a list")
+        for it in sec.get("items") or []:
+            if isinstance(it, dict):
+                if not isinstance(it.get("type"), str) or not it["type"].strip():
+                    bad(f"section {i}: every leave row needs a type")
+            elif not isinstance(it, str):
+                bad(f"section {i} items must be text or leave rows")
         t = sec.get("table")
         if t is not None and not (isinstance(t, dict) and isinstance(t.get("headers"), list)
                                   and isinstance(t.get("rows"), list)
