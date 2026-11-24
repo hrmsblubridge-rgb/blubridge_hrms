@@ -27,6 +27,7 @@ import io
 import csv
 import openpyxl
 import settings_module
+import policy_compliance
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -2069,6 +2070,7 @@ async def get_current_user(
         raise HTTPException(status_code=401, detail="User not found")
     if not user.get("is_active", True):
         raise HTTPException(status_code=401, detail="Account is inactive")
+    await policy_compliance.enforce(request, user)
     return user
 
 async def log_audit(user_id: str, action: str, resource: str, resource_id: str = None, details: str = None):
@@ -16859,6 +16861,9 @@ async def get_policies(current_user: dict = Depends(get_current_user)):
             )
         policies = await db.policies.find({}, {"_id": 0}).to_list(20)
     
+    if policy_compliance.enabled() and current_user.get("role") not in ALL_ADMIN_ROLES:
+        policies = [p for p in policies if not p.get("withdrawn")]
+
     # Apply department-based visibility filter
     visible_policies = []
     for policy in policies:
@@ -16878,17 +16883,15 @@ async def get_policies(current_user: dict = Depends(get_current_user)):
     # is shown in the dedicated admin tracking dashboard, not here.
     employee_id = current_user.get("employee_id")
     if employee_id and visible_policies:
-        ack_ids = [p["id"] for p in visible_policies]
-        ack_cursor = db.policy_acknowledgements.find(
-            {"policy_id": {"$in": ack_ids}, "employee_id": employee_id},
-            {"_id": 0, "policy_id": 1, "acknowledged_at": 1},
-        )
-        ack_map: dict = {}
-        async for ack in ack_cursor:
-            ack_map[ack["policy_id"]] = ack.get("acknowledged_at")
+        pending_ids = {x["policy_id"] for x in await policy_compliance.pending_for_user(current_user)}
         for p in visible_policies:
-            p["is_acknowledged"] = p["id"] in ack_map
-            p["acknowledged_at"] = ack_map.get(p["id"])
+            ack_at = (await policy_compliance.current_ack_lookup(p, [employee_id])).get(employee_id)
+            p["is_acknowledged"] = ack_at is not None
+            p["acknowledged_at"] = ack_at
+            p["ack_required"] = p["id"] in pending_ids
+            if policy_compliance.enabled() and p.get("current_version_id"):
+                p["viewed"] = bool(await db.policy_views.find_one(
+                    {"employee_id": employee_id, "policy_id": p["id"], "version_id": p["current_version_id"]}, {"_id": 1}))
     return [serialize_doc(p) for p in visible_policies]
 
 @api_router.get("/policies/{policy_id}")
@@ -16911,6 +16914,12 @@ async def update_policy(policy_id: str, data: dict, current_user: dict = Depends
     if not policy:
         raise HTTPException(status_code=404, detail="Policy not found")
 
+    if policy_compliance.enabled():
+        # Published content is immutable here — new content goes through draft → publish.
+        data = {k: v for k, v in data.items() if k in ("applicability_mode", "applicable_departments")}
+        if not data:
+            raise HTTPException(status_code=400, detail="Use Save Draft / Publish to change policy content")
+
     # Validate / normalize department applicability if provided.
     if "applicability_mode" in data:
         mode = data.get("applicability_mode")
@@ -16929,6 +16938,8 @@ async def update_policy(policy_id: str, data: dict, current_user: dict = Depends
         prev_names = sorted(await _resolve_dept_names(policy.get("applicable_departments") or [])) if policy.get("applicability_mode") == "selected" else (policy.get("applicability_mode") or "unconfigured")
         new_names = sorted(await _resolve_dept_names(data.get("applicable_departments") or [])) if data.get("applicability_mode") == "selected" else data.get("applicability_mode")
         await log_audit(current_user["id"], "update_policy_applicability", "policy", policy_id, details=f"Applicability changed from {prev_names} to {new_names}")
+    if policy_compliance.enabled():
+        await policy_compliance.bump_epoch()
     return {"message": "Policy updated successfully"}
 
 
@@ -16981,17 +16992,20 @@ async def _eligible_employees_for_policy(policy_id: str) -> list:
 
 
 @api_router.post("/policies/{policy_id}/acknowledge")
-async def acknowledge_policy(policy_id: str, current_user: dict = Depends(get_current_user)):
+async def acknowledge_policy(policy_id: str, request: Request, body: dict = Body(default={}),
+                             current_user: dict = Depends(get_current_user)):
     """Employee endpoint — record acknowledgement of a policy. Idempotent:
     if already acknowledged, returns the existing record without erroring."""
     employee_id = current_user.get("employee_id")
     if not employee_id:
         raise HTTPException(status_code=400, detail="Only employees can acknowledge policies")
-    policy = await db.policies.find_one({"id": policy_id}, {"_id": 0, "name": 1})
+    policy = await db.policies.find_one({"id": policy_id}, {"_id": 0, "content": 0})
     if not policy:
         raise HTTPException(status_code=404, detail="Policy not found")
     if not await _is_policy_visible_to_user(policy_id, current_user):
         raise HTTPException(status_code=403, detail="You do not have access to this policy")
+    if policy_compliance.enabled():
+        return await policy_compliance.acknowledge(policy, body or {}, request, current_user)
 
     existing = await db.policy_acknowledgements.find_one(
         {"policy_id": policy_id, "employee_id": employee_id},
@@ -17047,14 +17061,12 @@ async def get_my_policy_ack(policy_id: str, current_user: dict = Depends(get_cur
     employee_id = current_user.get("employee_id")
     if not employee_id:
         return {"is_acknowledged": False, "acknowledged_at": None}
-    ack = await db.policy_acknowledgements.find_one(
-        {"policy_id": policy_id, "employee_id": employee_id},
-        {"_id": 0, "acknowledged_at": 1},
-    )
-    return {
-        "is_acknowledged": bool(ack),
-        "acknowledged_at": ack.get("acknowledged_at") if ack else None,
-    }
+    policy = await db.policies.find_one({"id": policy_id}, {"_id": 0, "content": 0})
+    if not policy:
+        return {"is_acknowledged": False, "acknowledged_at": None}
+    ack_at = (await policy_compliance.current_ack_lookup(policy, [employee_id])).get(employee_id)
+    return {"is_acknowledged": ack_at is not None, "acknowledged_at": ack_at,
+            "version_id": policy.get("current_version_id"), "version": policy.get("version")}
 
 
 @api_router.get("/admin/policy-acknowledgements/summary")
@@ -17065,16 +17077,12 @@ async def admin_policy_ack_summary(current_user: dict = Depends(get_current_user
     rows: list = []
     policies = await db.policies.find(
         {"id": {"$nin": list(HIDDEN_POLICIES)}},
-        {"_id": 0, "id": 1, "name": 1, "category": 1, "applicable_to": 1, "version": 1},
+        {"_id": 0, "content": 0},
     ).to_list(50)
     for p in policies:
         eligible = await _eligible_employees_for_policy(p["id"])
         eligible_ids = [e["id"] for e in eligible]
-        ack_count = 0
-        if eligible_ids:
-            ack_count = await db.policy_acknowledgements.count_documents(
-                {"policy_id": p["id"], "employee_id": {"$in": eligible_ids}}
-            )
+        ack_count = len(await policy_compliance.current_ack_lookup(p, eligible_ids))
         total = len(eligible_ids)
         rows.append({
             "policy_id": p["id"],
@@ -17106,7 +17114,7 @@ async def admin_policy_ack_list(
         raise HTTPException(status_code=403, detail="Permission denied")
     if not policy_id:
         raise HTTPException(status_code=400, detail="policy_id is required")
-    policy = await db.policies.find_one({"id": policy_id}, {"_id": 0, "name": 1})
+    policy = await db.policies.find_one({"id": policy_id}, {"_id": 0, "content": 0})
     if not policy:
         raise HTTPException(status_code=404, detail="Policy not found")
 
@@ -17123,14 +17131,10 @@ async def admin_policy_ack_list(
         ]
     eligible_ids = [e["id"] for e in eligible]
 
-    ack_map: dict = {}
-    if eligible_ids:
-        cursor = db.policy_acknowledgements.find(
-            {"policy_id": policy_id, "employee_id": {"$in": eligible_ids}},
-            {"_id": 0, "employee_id": 1, "acknowledged_at": 1, "role": 1},
-        )
-        async for a in cursor:
-            ack_map[a["employee_id"]] = a
+    ack_map: dict = {
+        k: {"acknowledged_at": v}
+        for k, v in (await policy_compliance.current_ack_lookup(policy, eligible_ids)).items()
+    }
 
     # Lookup roles via users collection (one shot)
     role_map: dict = {}
@@ -17217,11 +17221,11 @@ async def _list_pending_policies_for_employee(emp_id: str, emp_role: str, emp_de
     if not visible:
         return []
 
-    acked_cursor = db.policy_acknowledgements.find(
-        {"employee_id": emp_id, "policy_id": {"$in": [p["id"] for p in visible]}},
-        {"_id": 0, "policy_id": 1},
-    )
-    acked_ids = {a["policy_id"] async for a in acked_cursor}
+    acked_ids = set()
+    for p in visible:
+        full = await db.policies.find_one({"id": p["id"]}, {"_id": 0, "content": 0}) or p
+        if await policy_compliance.current_ack_lookup(full, [emp_id]):
+            acked_ids.add(p["id"])
     return [p for p in visible if p["id"] not in acked_ids]
 
 
@@ -20613,6 +20617,16 @@ it_asset.register_components(api_router, {
     "get_ist_now": get_ist_now,
     "ADMIN_ROLES": ADMIN_ROLES,
 })
+policy_compliance.register(api_router, {
+    "db": db,
+    "get_current_user": get_current_user,
+    "log_audit": log_audit,
+    "get_ist_now": get_ist_now,
+    "ADMIN_ROLES": ADMIN_ROLES,
+    "ALL_ADMIN_ROLES": ALL_ADMIN_ROLES,
+    "HIDDEN_POLICIES": HIDDEN_POLICIES,
+    "is_visible": _is_policy_visible_to_user,
+})
 asset_request_services = it_asset.register_asset_requests(api_router, {
     "create_notification": create_notification,
     "notify_roles": notify_roles,
@@ -21187,11 +21201,11 @@ async def ensure_indexes():
         from datetime import datetime as _dt
         _now = get_ist_now().isoformat()
         for _p in COMPANY_POLICIES:
-            _existing = await db.policies.find_one({"id": _p["id"]}, {"_id": 0, "version": 1})
+            _existing = await db.policies.find_one({"id": _p["id"]}, {"_id": 0, "version": 1, "managed_in_app": 1})
             if not _existing:
                 await db.policies.insert_one({**_p, "created_at": _now, "updated_at": _now})
                 print(f"Seeded policy: {_p['id']}")
-            elif _existing.get("version") != _p.get("version"):
+            elif _existing.get("version") != _p.get("version") and not _existing.get("managed_in_app"):
                 await db.policies.replace_one(
                     {"id": _p["id"]},
                     {**_p, "created_at": _existing.get("created_at", _now), "updated_at": _now},
@@ -21199,6 +21213,10 @@ async def ensure_indexes():
                 print(f"Refreshed policy: {_p['id']} → v{_p.get('version')}")
     except Exception as e:
         print(f"Policy version refresh failed: {e}")
+    try:
+        await policy_compliance.startup_sync()
+    except Exception as e:
+        print(f"Policy compliance sync failed: {e}")
 
     # 2026-05-20 — Prune legacy `photo` onboarding_documents (the
     # "Passport-size Photograph" requirement was retired in favour of the

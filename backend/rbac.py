@@ -68,7 +68,9 @@ _ALLOW_RULES: list[tuple[set[str], re.Pattern]] = [
     ({"GET"}, re.compile(r"^/api/holidays(/upcoming)?$")),
     ({"GET"}, re.compile(r"^/api/policies$")),
     ({"GET"}, re.compile(r"^/api/policies/[^/]+$")),
-    ({"POST"}, re.compile(r"^/api/policies/[^/]+/acknowledge$")),
+    ({"POST"}, re.compile(r"^/api/policies/[^/]+/(acknowledge|view)$")),
+    ({"GET"}, re.compile(r"^/api/policies/[^/]+/acknowledgement$")),
+    ({"GET"}, re.compile(r"^/api/policy-compliance/status$")),
     ({"GET"}, re.compile(r"^/api/config/")),
     ({"GET"}, re.compile(r"^/api/help/")),
     # --- own notifications (handlers scope by user_id) ---

@@ -81,6 +81,27 @@ axios.interceptors.request.use((config) => {
   return config;
 });
 
+// Mandatory policy acknowledgement: normalise the structured 403 so existing
+// `detail` toasts stay strings, and tell the app to re-check its status.
+export const POLICY_ACK_CODE = 'POLICY_ACKNOWLEDGEMENT_REQUIRED';
+export const POLICY_ACK_EVENT = 'policy-ack-required';
+axios.interceptors.response.use(
+  (res) => res,
+  (error) => {
+    const data = error?.response?.data;
+    if (error?.response?.status === 403 && data?.detail?.code === POLICY_ACK_CODE) {
+      data.code = POLICY_ACK_CODE;
+      data.pending_count = data.detail.pending_count;
+      data.detail = data.detail.message;
+      window.dispatchEvent(new CustomEvent(POLICY_ACK_EVENT, { detail: { pending_count: data.pending_count } }));
+    } else if (['POLICY_VERSION_STALE', 'POLICY_NOT_VIEWED'].includes(data?.detail?.code)) {
+      data.code = data.detail.code;
+      data.detail = data.detail.message;
+    }
+    return Promise.reject(error);
+  }
+);
+
 // On 401 (expired access token or revoked session): refresh once, retry once.
 // If refresh fails, clear auth state and send the user to login.
 axios.interceptors.response.use(
@@ -129,6 +150,34 @@ export const AuthProvider = ({ children }) => {
   // they can render the correct photo without each endpoint having to
   // enrich its own response with avatar URLs.
   const [avatarMap, setAvatarMap] = useState({});
+  // Authoritative pending-acknowledgement state from the backend.
+  const [policyStatus, setPolicyStatus] = useState({ enforcement_enabled: false, pending_count: 0, pending: [], loaded: false });
+
+  const refreshPolicyStatus = useCallback(async () => {
+    if (!localStorage.getItem(TOKEN_KEY)) return null;
+    try {
+      const { data } = await axios.get(`${API}/policy-compliance/status`);
+      const next = { ...data, loaded: true };
+      setPolicyStatus(next);
+      return next;
+    } catch (_) {
+      // Network failure: don't hang the UI — the backend still enforces on every API call.
+      setPolicyStatus((prev) => ({ ...prev, loaded: true }));
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    refreshPolicyStatus();
+    const onRequired = () => refreshPolicyStatus();
+    window.addEventListener(POLICY_ACK_EVENT, onRequired);
+    window.addEventListener('focus', onRequired);
+    return () => {
+      window.removeEventListener(POLICY_ACK_EVENT, onRequired);
+      window.removeEventListener('focus', onRequired);
+    };
+  }, [user, refreshPolicyStatus]);
 
   const refreshAvatars = useCallback(async (tk) => {
     const useToken = tk || token || localStorage.getItem(TOKEN_KEY);
@@ -226,6 +275,7 @@ export const AuthProvider = ({ children }) => {
     setToken(null);
     setUser(null);
     setAvatarMap({});
+    setPolicyStatus({ enforcement_enabled: false, pending_count: 0, pending: [], loaded: false });
   };
 
   // ===== 30-MINUTE INACTIVITY TIMEOUT (client mirror) =====
@@ -305,7 +355,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout, getAuthHeaders, updateUser, needsOnboarding, isWithinDocumentBypass, avatarMap, getAvatarById, refreshAvatars }}>
+    <AuthContext.Provider value={{ user, token, loading, login, logout, getAuthHeaders, updateUser, needsOnboarding, isWithinDocumentBypass, avatarMap, getAvatarById, refreshAvatars, policyStatus, refreshPolicyStatus }}>
       {children}
     </AuthContext.Provider>
   );

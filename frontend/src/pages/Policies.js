@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -8,8 +9,10 @@ import { Checkbox } from '../components/ui/checkbox';
 import { formatDate } from '../lib/dateFormat';
 import {
   FileText, Loader2, BookOpen, Calendar, Users, Building2,
-  Laptop, FlaskConical, ShieldCheck, Sparkles, Check, CheckCircle2, Clock,
+  Laptop, FlaskConical, ShieldCheck, Sparkles, Check, CheckCircle2, Clock, Eye,
 } from 'lucide-react';
+import { PendingPolicyPanel } from '../components/policy/PendingPolicyPanel';
+import { PolicyVersionPanel } from '../components/policy/PolicyVersionPanel';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -135,7 +138,7 @@ const SectionBlock = ({ section, accent }) => {
 };
 
 // Per-policy "page card" — the full document, top-to-bottom, no toggles.
-const PolicyDocument = ({ policy, onAcknowledge, isEmployee }) => {
+const PolicyDocument = ({ policy, onAcknowledge, onViewed, isEmployee, requireView }) => {
   const theme = POLICY_THEME[policy.id] || FALLBACK_THEME;
   const PolicyIcon = theme.icon;
   const sections = policy.content?.sections || [];
@@ -143,9 +146,21 @@ const PolicyDocument = ({ policy, onAcknowledge, isEmployee }) => {
   const [submitting, setSubmitting] = useState(false);
   const acknowledged = !!policy.is_acknowledged;
   const ackTime = policy.acknowledged_at ? new Date(policy.acknowledged_at) : null;
+  const viewed = !requireView || !!policy.viewed;
+  const endRef = useRef(null);
+
+  // Reaching the end of the document records a server-side "viewed" event for this exact version.
+  useEffect(() => {
+    if (!isEmployee || !requireView || policy.viewed || acknowledged || !endRef.current) return undefined;
+    const obs = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { obs.disconnect(); onViewed(policy); }
+    }, { threshold: 0.1 });
+    obs.observe(endRef.current);
+    return () => obs.disconnect();
+  }, [isEmployee, requireView, policy, acknowledged, onViewed]);
 
   const handleAgree = async () => {
-    if (!agreed || submitting || acknowledged) return;
+    if (!agreed || submitting || acknowledged || !viewed) return;
     setSubmitting(true);
     try {
       await onAcknowledge(policy.id);
@@ -233,6 +248,7 @@ const PolicyDocument = ({ policy, onAcknowledge, isEmployee }) => {
             ))}
           </div>
         )}
+        <div ref={endRef} className="h-px" data-testid={`policy-end-${policy.id}`} />
       </div>
 
       {/* Acknowledgement section (employees only) */}
@@ -263,10 +279,15 @@ const PolicyDocument = ({ policy, onAcknowledge, isEmployee }) => {
               <div className="flex items-start gap-3 mb-3">
                 <ShieldCheck className="w-5 h-5 mt-0.5 flex-shrink-0" style={{ color: theme.accent }} />
                 <div className="flex-1">
-                  <div className="text-[14px] font-semibold text-slate-900">Acknowledgement required</div>
+                  <div className="text-[14px] font-semibold text-slate-900">Acknowledgement required · v{policy.version || '1.0'}</div>
                   <p className="text-[12.5px] text-slate-600 mt-0.5">
                     Please confirm that you have read and understood the policy above. Your acknowledgement will be timestamped and recorded.
                   </p>
+                  {!viewed && (
+                    <p className="text-[12px] text-amber-700 mt-1.5 flex items-center gap-1.5" data-testid={`ack-read-hint-${policy.id}`}>
+                      <Eye className="w-3.5 h-3.5" /> Read the policy to the end to enable acknowledgement.
+                    </p>
+                  )}
                 </div>
               </div>
               <label
@@ -275,22 +296,23 @@ const PolicyDocument = ({ policy, onAcknowledge, isEmployee }) => {
               >
                 <Checkbox
                   checked={agreed}
+                  disabled={!viewed}
                   onCheckedChange={(v) => setAgreed(v === true)}
                   data-testid={`ack-checkbox-${policy.id}`}
                 />
                 <span className="text-[13.5px] text-slate-800">
-                  I have read and agree to this policy
+                  I confirm that I have read and acknowledged this policy.
                 </span>
               </label>
               <div className="flex justify-end mt-3">
                 <Button
-                  disabled={!agreed || submitting}
+                  disabled={!agreed || submitting || !viewed}
                   onClick={handleAgree}
                   className="rounded-full text-white font-semibold disabled:opacity-50"
                   style={{ background: theme.accent }}
                   data-testid={`ack-agree-btn-${policy.id}`}
                 >
-                  {submitting ? <><Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> Saving…</> : <>Agree</>}
+                  {submitting ? <><Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> Saving…</> : <>Acknowledge</>}
                 </Button>
               </div>
             </div>
@@ -373,7 +395,10 @@ const AdminApplicabilityEditor = ({ policy, departments, onSave }) => {
 };
 
 const Policies = () => {
-  const { token, user } = useAuth();
+  const { token, user, policyStatus, refreshPolicyStatus } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const returnTo = location.state?.policyReturnTo;
   const [policies, setPolicies] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState(null);
@@ -433,17 +458,44 @@ const Policies = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, isAdmin]);
 
+  const enforcement = !!policyStatus?.enforcement_enabled;
+  const isHR = user?.role === 'hr';
+
+  const handleViewed = async (policy) => {
+    try {
+      await axios.post(`${API}/policies/${policy.id}/view`, { version_id: policy.current_version_id });
+      setPolicies((prev) => prev.map((p) => (p.id === policy.id ? { ...p, viewed: true } : p)));
+    } catch (err) {
+      if (err?.response?.data?.code === 'POLICY_VERSION_STALE') {
+        toast.message(err.response.data.detail);
+        fetchPolicies();
+      }
+    }
+  };
+
+  const finishIfComplete = async () => {
+    const st = await refreshPolicyStatus();
+    if (!st?.enforcement_enabled || st.pending_count > 0) return;
+    toast.success('All required policies acknowledged. Full access restored.');
+    const home = isEmployee && user?.role === 'employee' ? '/employee/dashboard' : '/dashboard';
+    const prefix = user?.role === 'employee' ? '/employee/' : '/';
+    const safe = returnTo && returnTo.startsWith(prefix) && !returnTo.startsWith('//')
+      && !returnTo.includes('/policies') && !returnTo.startsWith('/login');
+    navigate(safe ? returnTo : home, { replace: true });
+  };
+
   const handleAcknowledge = async (policyId) => {
+    const target = policies.find((p) => p.id === policyId);
     try {
       const { data } = await axios.post(
         `${API}/policies/${policyId}/acknowledge`,
-        {},
+        { version_id: target?.current_version_id },
         { headers: { Authorization: `Bearer ${token}` } },
       );
       // Optimistic local update so the UI flips immediately
       setPolicies((prev) => prev.map((p) =>
         p.id === policyId
-          ? { ...p, is_acknowledged: true, acknowledged_at: data.acknowledged_at }
+          ? { ...p, is_acknowledged: true, acknowledged_at: data.acknowledged_at, ack_required: false }
           : p
       ));
       if (data.already_acknowledged) {
@@ -451,7 +503,9 @@ const Policies = () => {
       } else {
         toast.success('Policy acknowledged. Thank you!');
       }
+      await finishIfComplete();
     } catch (err) {
+      if (err?.response?.data?.code === 'POLICY_VERSION_STALE') fetchPolicies();
       const msg = err?.response?.data?.detail || 'Could not record acknowledgement';
       toast.error(typeof msg === 'string' ? msg : 'Could not record acknowledgement');
     }
@@ -545,6 +599,14 @@ const Policies = () => {
         </div>
       </div>
 
+      {isEmployee && enforcement && (
+        <PendingPolicyPanel
+          pending={policies.filter((p) => p.ack_required)}
+          pendingCount={policyStatus.pending_count}
+          onView={scrollTo}
+        />
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-6">
         {/* Sticky TOC sidebar */}
         <aside className="lg:sticky lg:top-4 lg:self-start" data-testid="policies-toc">
@@ -597,10 +659,15 @@ const Policies = () => {
                 {isAdmin && (
                   <AdminApplicabilityEditor policy={p} departments={departments} onSave={saveApplicability} />
                 )}
+                {isAdmin && enforcement && (
+                  <PolicyVersionPanel policy={p} canEdit={isHR} onPublished={fetchPolicies} />
+                )}
                 <PolicyDocument
                   policy={p}
                   onAcknowledge={handleAcknowledge}
+                  onViewed={handleViewed}
                   isEmployee={isEmployee}
+                  requireView={enforcement}
                 />
               </div>
             ))

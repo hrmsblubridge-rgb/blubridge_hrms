@@ -59,6 +59,7 @@ import OperationalVigilance from "./pages/OperationalVigilance";
 import Warnings from "./pages/Warnings";
 import EmployeeWarnings from "./pages/EmployeeWarnings";
 import { FEATURE_FLAGS } from "./config/featureFlags";
+import { PolicyGate } from "./components/PolicyGate";
 import "./App.css";
 
 const ProtectedRoute = ({ children, allowedRoles }) => {
@@ -92,7 +93,7 @@ const ProtectedRoute = ({ children, allowedRoles }) => {
 const AdminRoute = ({ children }) => {
   return (
     <ProtectedRoute allowedRoles={['hr', 'system_admin', 'office_admin']}>
-      <Layout>{children}</Layout>
+      <PolicyGate employeePortal={false}><Layout>{children}</Layout></PolicyGate>
     </ProtectedRoute>
   );
 };
@@ -117,7 +118,7 @@ const EmployeeRoute = ({ children }) => {
   
   return (
     <ProtectedRoute allowedRoles={['employee']}>
-      <EmployeeLayout>{children}</EmployeeLayout>
+      <PolicyGate employeePortal><EmployeeLayout>{children}</EmployeeLayout></PolicyGate>
     </ProtectedRoute>
   );
 };
@@ -187,7 +188,7 @@ function App() {
           {/* Admin Routes */}
           <Route path="/dashboard" element={<AdminRoute><Dashboard /></AdminRoute>} />
           <Route path="/it-management" element={<AdminRoute><ITManagement /></AdminRoute>} />
-          <Route path="/asset-requests" element={<ProtectedRoute allowedRoles={['hr', 'system_admin']}><Layout><AssetRequests /></Layout></ProtectedRoute>} />
+          <Route path="/asset-requests" element={<ProtectedRoute allowedRoles={['hr', 'system_admin']}><PolicyGate employeePortal={false}><Layout><AssetRequests /></Layout></PolicyGate></ProtectedRoute>} />
           <Route path="/employees" element={<AdminRoute><Employees /></AdminRoute>} />
           <Route path="/employees/photo-wall" element={<AdminRoute><EmployeePhotoWall /></AdminRoute>} />
           <Route path="/onboarding-completion" element={<AdminRoute><OnboardingCompletion /></AdminRoute>} />
