@@ -3217,3 +3217,11 @@ RULE: never run payroll test files that seed employees without verified cleanup
 - Rishi 10-11-2026 production row recomputed from biometric: 12:10 PM in, no out, Loss of Pay (late 130 min vs 10:00 shift).
 - Tested: iteration_103 (12/12 + 10/10 shift-logic regression), tests/test_stale_locked_attendance_row.py.
 - PENDING USER DECISION: 13 other stale future rows from the same 2026-09-18 batch (Pragathi 12-11/03-12, Rishi 01-12/10-12, Aparna 04-12, Rishimithan 14-12, Manish 15-12, Kasper test rows) — not touched.
+
+## 2026-11-24 — Mandatory Policy Acknowledgement System (dev only, awaiting user approval)
+- Flag: `POLICY_ACK_ENFORCEMENT_ENABLED` in backend/.env (preview set "false"; Render has none → disabled). When off: no startup migration, no gate, legacy ack behaviour.
+- Backend: new `backend/policy_compliance.py` (gate allowlists, pending calc w/ epoch cache, startup_sync baseline versions, draft/publish/withdraw/view/status/versions routes, version-specific acknowledge). Hooks in `server.py` (get_current_user → enforce; get_policies/ack/update/summary/list/email-pending version-aware; code-refresh skips `managed_in_app`), `rbac.py` allowlist.
+- New collections: policy_versions, policy_ack_records (unique policy+employee+version), policy_views, settings{policy_compliance_epoch}. Legacy policy_acknowledgements untouched (read-only); legacy ack counts only if acknowledged_at >= policy.legacy_ack_cutoff (= baseline updated_at).
+- Frontend: PolicyGate (inside layouts), AuthContext policyStatus + 403 interceptor, EmployeeLayout locks/badge, Policies.js pending panel + 2s read-to-end view + version-aware ack, PolicyVersionPanel (HR draft/publish/withdraw).
+- Tests: backend/tests/test_policy_ack_enforcement.py 5/5; iteration_104 (9/10) → fixes → iteration_105 100%.
+- Pending: user approval; production migration (startup_sync) runs only after flag set to true on Render.

@@ -1,0 +1,22 @@
+{
+  "summary": "Retest of the 2 MEDIUM issues from iteration_104 (Playwright, 1920x1080, public URL, local test DB). Both fixes are verified and the regression checks pass. FIX 1a: employee1 had acknowledged everything and had an open session. Admin then saved a draft and published policy_it v1.2 through the /policies Versions panel. When employee1 clicked My Attendance, the inline spinner (policy-gate-loading) appeared and the sidebar stayed visible. The user was redirected to /employee/policies with a single warning toast ('1 pending policy') and no 'Failed to load attendance' toasts. FIX 1b: employee2 had two tabs in one context. All 3 policies were acknowledged in tab A. Tab B (no focus event, its sidebar still showed badge 3) then clicked My Attendance. Tab B opened /employee/attendance directly with no toasts. FIX 2: 'Read / View' for policy_it did not mark policy_leave (or IT) as read; views stayed at 0. A fast wheel scroll down and back up marked nothing as read. Stopping at the end of a document marked it read after about 2s, but not after 1s, and its checkbox became enabled. Stopping at the bottom of the page for more than 2s correctly marks the last document. Regression: a direct URL to /employee/payslips redirects to /employee/policies, and pressing back gives the dashboard with no loop. Dashboard and Documents are allowed. Full acknowledgement returned the user to /employee/attendance with the toast 'Full access restored'. Admin /policies and /policies/acknowledgements load (IT shows v1.2).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/tests/policy_ack_db_helper.py"],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "PolicyGate: checkedPath is keyed only by pathname. If the user goes A -> B -> A before B's refresh finishes, A can render using the earlier check. This edge case is very unlikely, and the backend still enforces access.",
+    "Policies.js (~690 lines) is close to the 700-line limit. Consider moving PolicyDocument into components/policy/."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "not tested (frontend only)", "frontend": "100% (all requested flows pass)"},
+  "seed_data_creation": "Published policy_it v1.2 in the local DB (change summary 'TEST_ retest v1.2'), as the request instructed. At the end, acks and views were reset for TESTPA_UI_emp and TESTPA_UI_emp2 only (via policy_ack_db_helper.py reset), so both employees have 3 pending again and IT is at v1.2.",
+  "test_credentials": "testpa_ui_emp / Testpa@123, testpa_ui_emp2 / Testpa@123, admin / pass123 (local DB; /app/memory/test_credentials.md lists HrAdmin@2109, which returns 401 here)",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "policy_it is now at v1.2 published (v1.1 and v1.0 superseded). The TESTPA_UI employees are reset to 3 pending. Use the helper to reset. When testing the dwell timer, scrolling past the page bottom leaves the last document's end marker visible, which legitimately marks it read."
+}
