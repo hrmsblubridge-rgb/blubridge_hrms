@@ -110,6 +110,9 @@ export const PolicyVersionPanel = ({ policy, canEdit, onPublished, SectionPrevie
     onPublished?.();
   }, data?.withdrawn ? 'Policy restored' : 'Policy withdrawn');
 
+  // Any edit or error while the confirm bar is open cancels the pending confirmation.
+  useEffect(() => { if (unsaved || sectionError) setConfirmPublish(false); }, [unsaved, sectionError]);
+
   const f = (k) => (e) => setForm((prev) => ({ ...prev, [k]: e.target.value }));
 
   return (
@@ -165,7 +168,7 @@ export const PolicyVersionPanel = ({ policy, canEdit, onPublished, SectionPrevie
                 <div className="flex flex-wrap items-center gap-2 justify-end text-[12.5px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2" data-testid={`draft-publish-confirm-${policy.id}`}>
                   Publishing v{draft.version} requires every applicable employee to acknowledge it before using other modules.
                   <Button size="sm" variant="outline" onClick={() => setConfirmPublish(false)} data-testid={`draft-publish-cancel-${policy.id}`}>Cancel</Button>
-                  <Button size="sm" className="bg-[#063c88] hover:bg-[#052d66] text-white" onClick={publish} disabled={!!busy} data-testid={`draft-publish-confirm-btn-${policy.id}`}>
+                  <Button size="sm" className="bg-[#063c88] hover:bg-[#052d66] text-white" onClick={publish} disabled={!!busy || unsaved || !!sectionError} data-testid={`draft-publish-confirm-btn-${policy.id}`}>
                     {busy === 'publish' ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null} Confirm publish
                   </Button>
                 </div>

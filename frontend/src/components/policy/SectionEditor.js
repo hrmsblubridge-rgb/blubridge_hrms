@@ -90,14 +90,16 @@ const AddParts = ({ section, update, testid }) => {
   const opts = [
     ['text', 'Paragraph', () => update({ text: '' })],
     ['items', 'Bullets', () => update({ items: [''] })],
+    ['items', 'Leave rows', () => update({ items: [{ type: '', days: '', description: '' }] })],
     ['table', 'Table', () => update({ table: { headers: ['Column 1', 'Column 2'], rows: [['', '']] } })],
     ['footer', 'Footnote', () => update({ footer: '' })],
   ].filter(([k]) => section[k] === undefined);
+  const tid = (k, label) => (label === 'Leave rows' ? `${testid}-add-leave-rows` : `${testid}-add-${k}`);
   if (!opts.length) return null;
   return (
     <div className="flex flex-wrap gap-1.5">
       {opts.map(([k, label, fn]) => (
-        <Button key={k} type="button" size="sm" variant="outline" className="h-7 text-[11.5px] rounded-full" onClick={fn} data-testid={`${testid}-add-${k}`}>
+        <Button key={label} type="button" size="sm" variant="outline" className="h-7 text-[11.5px] rounded-full" onClick={fn} data-testid={tid(k, label)}>
           <Plus className="w-3 h-3 mr-1" /> {label}
         </Button>
       ))}
@@ -112,11 +114,14 @@ const SectionCard = ({ section, index, total, onChange, onMove, onDelete, testid
     <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-3" data-testid={testid}>
       <div className="flex items-center gap-2">
         <span className="text-[11px] font-bold text-slate-400 w-6">{index + 1}.</span>
-        <Input className="h-9 font-semibold" placeholder="Section title" value={section.title || ''} onChange={(e) => update({ title: e.target.value })} data-testid={`${testid}-title`} />
+        <Input className={`h-9 font-semibold ${String(section.title || '').trim() ? '' : 'border-red-400 focus-visible:ring-red-300'}`} placeholder="Section title (required)" value={section.title || ''} onChange={(e) => update({ title: e.target.value })} data-testid={`${testid}-title`} />
         <button type="button" disabled={index === 0} onClick={() => onMove(-1)} className="p-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30" data-testid={`${testid}-up`}><ArrowUp className="w-4 h-4" /></button>
         <button type="button" disabled={index === total - 1} onClick={() => onMove(1)} className="p-1.5 text-slate-500 hover:text-slate-900 disabled:opacity-30" data-testid={`${testid}-down`}><ArrowDown className="w-4 h-4" /></button>
         <button type="button" onClick={onDelete} className="p-1.5 text-slate-400 hover:text-red-600" data-testid={`${testid}-delete`}><Trash2 className="w-4 h-4" /></button>
       </div>
+      {!String(section.title || '').trim() && (
+        <p className="text-[11.5px] text-red-600 -mt-1.5 ml-8" data-testid={`${testid}-title-error`}>A section title is required.</p>
+      )}
       {section.text !== undefined && (
         <Part label="Paragraph" onRemove={() => drop('text')} testid={`${testid}-text`}>
           <Textarea rows={3} className="text-[13px]" value={section.text} onChange={(e) => update({ text: e.target.value })} data-testid={`${testid}-text-input`} />

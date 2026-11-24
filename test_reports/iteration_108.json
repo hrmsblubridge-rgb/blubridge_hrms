@@ -1,0 +1,38 @@
+{
+  "summary": "Frontend test of the structured policy SectionEditor in the 'Versions & Publishing' panel for policy_leave, logged in as admin / pass123 on the local test_database. Nearly everything passed. The editor has no JSON textarea. All 5 published sections load into cards with titles, paragraphs, tables (headers and every row) and the footnote, exactly as published. Edit title and paragraph: PASS. Add bullets, add 3 and remove 1 (2 left): PASS. Add a new section with a title, paragraph, a table with one extra column and one extra row, edited cells, and a footnote: PASS. Add a section and delete it: PASS. Up/down reorder changes the order, the first section's up arrow and the last section's down arrow are disabled: PASS. Validation: clearing a title shows 'Section N needs a title', and deleting all sections shows 'Add at least one section'; Save Draft and Publish are both disabled in each case: PASS. Preview draws the tables, bullets, new section and footnotes with the same SectionBlock the published policy uses; going back to Edit keeps the edits: PASS. Save Draft is disabled until a version label is entered. Saving v2026.9 shows the toast 'Draft saved (no acknowledgement is triggered)' and the history lists v2026.9 as draft: PASS. After a reload every edit was still there: PASS. An unsaved edit disables Publish and shows the hint 'Save the draft before publishing'; saving removes the hint and enables Publish again: PASS. Publish opens the confirmation bar and Cancel closes it; Confirm was never clicked: PASS. Discard shows the toast 'Draft discarded', the history shows v2026.9 as discarded, the published version is still 2026.2 and the policy content checked by API is unchanged: PASS. One real bug: while the publish confirmation bar is open, the 'Confirm publish' button stays enabled even when there are unsaved edits or validation errors. The leave Rows editor (type/days/description) could not be tested: no policy in the DB has object-type items, and the UI has no button to create a Rows part.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PolicyVersionPanel publish confirmation bar", "issue": "After Publish is clicked and the confirmation bar is open, more edits are still allowed. The 'Confirm publish' button is disabled only while busy, not when there are unsaved edits or a validation error. Verified: with a title cleared, the error showing and the unsaved hint showing, the confirm button was still enabled. Clicking it would publish the older saved draft and not what HR sees on screen.", "selector": "[data-testid='draft-publish-confirm-btn-policy_leave']", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Policies > Versions & Publishing draft editor", "issues": [
+        "The validation error 'Section N needs a title' appears only at the bottom, under 'Add section', far from the empty title field. With long policies (more than 1,000px of table rows) HR cannot see it. The empty title input also gets no red border.",
+        "Effective date uses the browser's native <input type='date'> picker instead of the shadcn Calendar/Popover (draft-effective-policy_leave).",
+        "The leave Rows part (type/days/description) can only appear if the content already has object items. AddParts offers only Paragraph, Bullets, Table and Footnote, so HR cannot create a Rows part. Also, once every row is deleted the part turns into a plain Bullets editor (isLeaveRows checks items[0])."
+      ]}
+    ]
+  },
+  "test_report_links": ["/app/test_reports/policy_editor_screenshots/"],
+  "action_items": [
+    "In PolicyVersionPanel, disable draft-publish-confirm-btn when unsaved || sectionError, or close the confirm bar (setConfirmPublish(false)) whenever the form changes.",
+    "Show the section validation error next to the bad section (red border on the title input and/or scroll to it), not only at the bottom of the editor.",
+    "Optional: add an 'Add rows (type/days/description)' option to AddParts, and keep the Rows editor when the row list is empty.",
+    "Optional: replace the native date input with the shadcn Calendar picker."
+  ],
+  "critical_code_review_comments": [
+    "PolicyVersionPanel.js: the confirm-publish button ignores the unsaved/sectionError flags (see ui_bugs).",
+    "useDraftForm resets the form whenever the policy or draft object changes. If the parent re-fetches (fetchPolicies) while HR is editing, unsaved edits are silently lost.",
+    "SectionEditor uses the array index as the key (key={i}) for cards and rows. It works because the inputs are controlled, but focus and cursor can jump when reordering or deleting while typing.",
+    "cleanSections removes blank bullets and rows but not fully empty table rows or columns, so empty table rows can be saved and published.",
+    "In LeaveRowsEditor, editing 'days' turns a number into a string. This could break any code that expects days to be a number."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (frontend only)", "frontend": "95% (1 medium bug; leave-rows editor untestable)"},
+  "test_credentials": "admin / pass123 works on the local test_database (as stated in the briefing). /app/memory/test_credentials.md lists admin / HrAdmin@2109, which returned 'Invalid credentials' here. The credentials file is out of date for this environment.",
+  "seed_data_creation": "Created draft v2026.9 on policy_leave (summary 'TEST_ section editor check') and then discarded it; it now shows in the history as 'discarded'. Nothing was published. Published v2026.2 and its content are unchanged (checked by API).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "policy_leave history: v2026.9 discarded (this run), v2026.3 discarded (earlier run), v2026.2 published. All testids follow section-policy_leave-{i}-*. Screenshots are taken in a remote browser; copy them from /root/.emergent/automation_output/<run>/ into the target folder and convert them to PNG with PIL. No policy currently has leave-row (object) items."
+}
