@@ -1,0 +1,33 @@
+{
+  "summary": "Frontend E2E test of the Mandatory Policy Acknowledgement system (Playwright, 1920x1080, public URL). 10 of 10 requested flows ran. 9 work fully. 1 works with a UX defect: the gate uses a stale cached status on the first navigation after the state changes. Working: redirect of restricted modules to /employee/policies with a warning toast and pending count; locks and red badge in the sidebar; Dashboard and Documents stay allowed; direct URL and back/forward handling with no redirect loop; read-to-end gating of the checkbox and button; partial acknowledgement keeps the restriction; full acknowledgement restores access and returns the user to the original page (/employee/attendance) without re-login; re-login shows no restriction; HR Save Draft does not trigger re-acknowledgement; HR Publish v1.1 restricts an already-open employee session with 1 pending; history shows v1.0 superseded and v1.1 published; /policies/acknowledgements loads (IT v1.1 shows 2/17).",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PolicyGate (stale status on navigation)", "issue": "PolicyGate decides using the cached policyStatus and refreshes in the background (useEffect on pathname). It shows the spinner only before the first load. (a) After HR publishes, an employee who already has a session open clicks My Attendance. EmployeeAttendance mounts and calls its API, gets a 403, and the user sees 'Failed to load attendance' error toasts (x2) next to the policy warning before the redirect. (b) Multi-tab: employee2 acknowledges all 3 policies in tab A. Tab B has not received a focus event and clicks My Attendance. Tab B is wrongly redirected to /employee/policies with a stale toast saying '3 pending policies'. The status then refreshes to 0 and the next click works. Neither case lets the user reach a restricted page, because the backend still enforces.", "selector": "nav-attendance", "priority": "MEDIUM"},
+      {"component": "Policies.js PolicyDocument IntersectionObserver (read-to-end)", "issue": "Clicking 'Read / View' on policy_it smooth-scrolls past the end of the policy_leave document. That end marker (policy-end-policy_leave) intersects during the scroll, so the server records a 'view' for policy_leave and its pill changes to 'Read · awaiting acknowledgement'. The user never read that policy. Fast scrolling through the page also counts every document as read. This weakens the read-before-acknowledge evidence.", "selector": "pending-policy-view-policy_it / policy-end-policy_leave", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/employee/attendance", "issues": ["The 'Rows per page' select shows an empty value (existing issue, not related to this feature)"]}
+    ]
+  },
+  "test_report_links": ["/app/tests/policy_ack_db_helper.py"],
+  "action_items": [
+    "PolicyGate: when the route changes to a restricted path, wait for refreshPolicyStatus() to finish (or block render until a status fetched after the navigation is available) before rendering children or redirecting. This fixes both the 403 'Failed to load ...' toasts after a publish and the wrong redirect in multi-tab use.",
+    "Optionally: in page-level catch handlers or a shared toast helper, skip error toasts when err.response.data.code === 'POLICY_ACKNOWLEDGEMENT_REQUIRED'.",
+    "Read-to-end detection: do not record a view while a programmatic or smooth scroll is in progress (isProgrammaticScroll ref). Require the end marker to stay visible for about 1 second, or require the document's top to have been seen first. Passing over a marker during a scroll should not count as reading."
+  ],
+  "critical_code_review_comments": [
+    "Policies.js is 681 lines, close to the 700-line limit. The PolicyDocument component could be split out.",
+    "policy_compliance.acknowledge calls current_ack_lookup twice in the already-acknowledged branch. The second call is redundant.",
+    "Backend _clear_cache has a 60s TTL and is cleared when the epoch changes. Removing records directly in the DB (as the test reset does) is not seen for up to 60s by enforce(). This is acceptable because all real changes go through bump_epoch."
+  ],
+  "updated_files": ["/app/tests/policy_ack_db_helper.py (new helper; inspects and resets acks/views for the TESTPA_UI employees only)"],
+  "success_rate": {"backend": "not tested (frontend only requested)", "frontend": "90% (9/10 flows fully pass; multi-tab flow has the stale-redirect issue)"},
+  "seed_data_creation": "None. Published policy_it v1.1 in the local DB, as allowed; its overview now includes the text ' TEST_ update v1.1.' and the change summary is 'TEST_ added remote work clause'. At the end, policy_ack_records and policy_views were reset for TESTPA_UI_emp and TESTPA_UI_emp2 only, so both employees have 3 pending again (IT policy now v1.1).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "test_credentials": "testpa_ui_emp / Testpa@123, testpa_ui_emp2 / Testpa@123, admin / pass123 (works on local DB; the memory file lists HrAdmin@2109 for prod)",
+  "context_for_next_testing_agent": "policy_it is now at v1.1 (v1.0 superseded). Both TESTPA employees have 0 acks and 0 views (3 pending). Reset with: python /app/tests/policy_ack_db_helper.py reset. To reproduce the stale flash: log in as the employee with everything acknowledged, publish a new draft as admin, then click nav-attendance in the employee session and watch for the 'Failed to load attendance' toast. To reproduce multi-tab: open 2 pages in one context, acknowledge everything in page A, then click nav-attendance in page B without focusing it.",
+  "rca of the issue": "PolicyGate.js: `blocked` is computed from the policyStatus already in state during the render triggered by a location change. The refresh effect runs after that render, so the gate redirects or renders children based on the previous status. Children such as EmployeeAttendance mount and fire API calls (403 -> error toast), or the gate redirects on a stale pending_count. Mitigation: keep a per-navigation 'checked' flag (pathname at last fetch) and show the gate spinner on restricted paths until a status fetched after the navigation arrives."
+}

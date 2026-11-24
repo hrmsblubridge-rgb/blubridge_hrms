@@ -93,7 +93,7 @@ const ProtectedRoute = ({ children, allowedRoles }) => {
 const AdminRoute = ({ children }) => {
   return (
     <ProtectedRoute allowedRoles={['hr', 'system_admin', 'office_admin']}>
-      <PolicyGate employeePortal={false}><Layout>{children}</Layout></PolicyGate>
+      <Layout><PolicyGate employeePortal={false}>{children}</PolicyGate></Layout>
     </ProtectedRoute>
   );
 };
@@ -118,7 +118,7 @@ const EmployeeRoute = ({ children }) => {
   
   return (
     <ProtectedRoute allowedRoles={['employee']}>
-      <PolicyGate employeePortal><EmployeeLayout>{children}</EmployeeLayout></PolicyGate>
+      <EmployeeLayout><PolicyGate employeePortal>{children}</PolicyGate></EmployeeLayout>
     </ProtectedRoute>
   );
 };
@@ -188,7 +188,7 @@ function App() {
           {/* Admin Routes */}
           <Route path="/dashboard" element={<AdminRoute><Dashboard /></AdminRoute>} />
           <Route path="/it-management" element={<AdminRoute><ITManagement /></AdminRoute>} />
-          <Route path="/asset-requests" element={<ProtectedRoute allowedRoles={['hr', 'system_admin']}><PolicyGate employeePortal={false}><Layout><AssetRequests /></Layout></PolicyGate></ProtectedRoute>} />
+          <Route path="/asset-requests" element={<ProtectedRoute allowedRoles={['hr', 'system_admin']}><Layout><PolicyGate employeePortal={false}><AssetRequests /></PolicyGate></Layout></ProtectedRoute>} />
           <Route path="/employees" element={<AdminRoute><Employees /></AdminRoute>} />
           <Route path="/employees/photo-wall" element={<AdminRoute><EmployeePhotoWall /></AdminRoute>} />
           <Route path="/onboarding-completion" element={<AdminRoute><OnboardingCompletion /></AdminRoute>} />

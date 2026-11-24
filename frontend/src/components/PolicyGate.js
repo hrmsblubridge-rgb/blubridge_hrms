@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '../contexts/AuthContext';
@@ -15,15 +15,24 @@ export const isPolicyAllowedPath = (pathname, isEmployeePortal) =>
 export const policyRestricted = (policyStatus) =>
   !!policyStatus?.enforcement_enabled && (policyStatus?.pending_count || 0) > 0;
 
-// Route guard: while acknowledgements are pending, only the allowlisted pages render.
+// Route guard (rendered inside the layout): while acknowledgements are pending,
+// only allowlisted pages render. Restricted pages wait for a fresh status check.
 export const PolicyGate = ({ children, employeePortal }) => {
   const { policyStatus, refreshPolicyStatus } = useAuth();
   const location = useLocation();
   const lastToast = useRef(0);
+  const [checkedPath, setCheckedPath] = useState(null);
+  const allowedHere = isPolicyAllowedPath(location.pathname, employeePortal);
+  const needsFreshCheck = !allowedHere && (!policyStatus.loaded || policyStatus.enforcement_enabled);
 
-  useEffect(() => { refreshPolicyStatus(); }, [location.pathname, refreshPolicyStatus]);
+  useEffect(() => {
+    let live = true;
+    refreshPolicyStatus().finally(() => { if (live) setCheckedPath(location.pathname); });
+    return () => { live = false; };
+  }, [location.pathname, refreshPolicyStatus]);
 
-  const blocked = policyRestricted(policyStatus) && !isPolicyAllowedPath(location.pathname, employeePortal);
+  const waiting = needsFreshCheck && checkedPath !== location.pathname;
+  const blocked = !waiting && !allowedHere && policyRestricted(policyStatus);
 
   useEffect(() => {
     if (!blocked || Date.now() - lastToast.current < 1500) return;
@@ -34,15 +43,13 @@ export const PolicyGate = ({ children, employeePortal }) => {
     );
   }, [blocked, policyStatus.pending_count]);
 
-  // First status check must finish before a restricted page can mount and fire its API calls.
-  if (!policyStatus.loaded && !isPolicyAllowedPath(location.pathname, employeePortal)) {
+  if (waiting) {
     return (
-      <div className="min-h-screen bg-[#efede5] flex items-center justify-center" data-testid="policy-gate-loading">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[#0b1f3b]"></div>
+      <div className="flex items-center justify-center py-24" data-testid="policy-gate-loading">
+        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#0b1f3b]"></div>
       </div>
     );
   }
-
   if (blocked) {
     const target = employeePortal ? EMPLOYEE_POLICY_PATH : ADMIN_POLICY_PATH;
     return <Navigate to={target} replace state={{ policyReturnTo: location.pathname + location.search }} />;

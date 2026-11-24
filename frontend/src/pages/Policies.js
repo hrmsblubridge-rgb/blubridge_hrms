@@ -152,11 +152,19 @@ const PolicyDocument = ({ policy, onAcknowledge, onViewed, isEmployee, requireVi
   // Reaching the end of the document records a server-side "viewed" event for this exact version.
   useEffect(() => {
     if (!isEmployee || !requireView || policy.viewed || acknowledged || !endRef.current) return undefined;
+    // The end marker must stay on screen for a moment — scrolling past it does not count as reading.
+    let timer = null;
     const obs = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) { obs.disconnect(); onViewed(policy); }
+      const visible = entries.some((e) => e.isIntersecting);
+      if (visible && !timer) {
+        timer = window.setTimeout(() => { obs.disconnect(); onViewed(policy); }, 2000);
+      } else if (!visible && timer) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
     }, { threshold: 0.1 });
     obs.observe(endRef.current);
-    return () => obs.disconnect();
+    return () => { obs.disconnect(); if (timer) window.clearTimeout(timer); };
   }, [isEmployee, requireView, policy, acknowledged, onViewed]);
 
   const handleAgree = async () => {
