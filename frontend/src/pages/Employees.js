@@ -1395,6 +1395,7 @@ const Employees = () => {
               <table className="table-premium w-full">
                 <thead>
                   <tr>
+                    <th className="whitespace-nowrap">Actions</th>
                     <SortableTh field="custom_employee_id" sortField={empSortField} sortDir={empSortDir} onSort={toggleEmpSort} className="whitespace-nowrap">Employee ID</SortableTh>
                     <SortableTh field="full_name" sortField={empSortField} sortDir={empSortDir} onSort={toggleEmpSort} className="whitespace-nowrap">Name</SortableTh>
                     <SortableTh field="official_email" sortField={empSortField} sortDir={empSortDir} onSort={toggleEmpSort} className="whitespace-nowrap hidden md:table-cell">Email</SortableTh>
@@ -1404,7 +1405,6 @@ const Employees = () => {
                     <SortableTh field="biometric_id" sortField={empSortField} sortDir={empSortDir} onSort={toggleEmpSort} className="whitespace-nowrap hidden xl:table-cell">Biometric ID</SortableTh>
                     <SortableTh field="employee_status" sortField={empSortField} sortDir={empSortDir} onSort={toggleEmpSort} className="whitespace-nowrap">Status</SortableTh>
                     <SortableTh field="inactive_type" sortField={empSortField} sortDir={empSortDir} onSort={toggleEmpSort} className="whitespace-nowrap hidden xl:table-cell">Inactive Type</SortableTh>
-                    <th className="whitespace-nowrap">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1415,6 +1415,57 @@ const Employees = () => {
                   ) : (
                     sortedEmployees.map((emp) => (
                       <tr key={emp.id}>
+                        <td>
+                          <div className="flex items-center gap-1">
+                            {canEdit && (
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button size="sm" variant="ghost" className="h-7 w-7 p-0 rounded-lg" title="More actions" data-testid={`actions-menu-${emp.id}`}>
+                                    <MoreVertical className="w-4 h-4 text-slate-500" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="start" className="w-64">
+                                  <DropdownMenuLabel>Employee Actions</DropdownMenuLabel>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem onClick={() => openResetCreds(emp)} data-testid={`reset-creds-${emp.id}`}>
+                                    <KeyRound className="w-4 h-4 mr-2 text-blue-600" />
+                                    <span>Reset Credentials</span>
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => resendCredentialEmail(emp)} data-testid={`resend-cred-email-${emp.id}`}>
+                                    <MailCheck className="w-4 h-4 mr-2 text-emerald-600" />
+                                    <span>Resend Credential Email</span>
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  {emp.employee_status !== 'Inactive' && (
+                                    <DropdownMenuItem onClick={() => handleDelete(emp)} data-testid={`deactivate-${emp.id}`}>
+                                      <UserX className="w-4 h-4 mr-2 text-orange-500" />
+                                      <span>Deactivate Employee</span>
+                                    </DropdownMenuItem>
+                                  )}
+                                  <DropdownMenuItem onClick={() => openForceDelete(emp)} data-testid={`perm-delete-${emp.id}`} className="text-rose-700 focus:text-rose-800 focus:bg-rose-50">
+                                    <Trash2 className="w-4 h-4 mr-2" />
+                                    <span>Delete Permanently</span>
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            )}
+                            <Button size="sm" variant="ghost" onClick={() => handleView(emp)} className="h-7 w-7 p-0 rounded-lg" data-testid={`view-${emp.id}`}>
+                              <Eye className="w-4 h-4 text-slate-500" />
+                            </Button>
+                            {canEdit && (
+                              <>
+                                <Button size="sm" variant="ghost" onClick={() => handleEdit(emp)} className="h-7 w-7 p-0 rounded-lg" data-testid={`edit-${emp.id}`}>
+                                  <Edit className="w-4 h-4 text-blue-500" />
+                                </Button>
+                                {emp.employee_status === 'Inactive' ? (
+                                  <Button size="sm" variant="ghost" onClick={() => handleReactivate(emp)} className="h-7 w-7 p-0 rounded-lg" title="Reactivate" data-testid={`activate-${emp.id}`}>
+                                    <UserCheck className="w-4 h-4 text-emerald-600" />
+                                  </Button>
+                                ) : null}
+                              </>
+                            )}
+                          </div>
+                        </td>
                         <td className="font-semibold text-[#063c88] whitespace-nowrap">{emp.custom_employee_id || emp.emp_id}</td>
                         <td>
                           <div className="flex items-center gap-2">
@@ -1443,55 +1494,6 @@ const Employees = () => {
                           {emp.inactive_type ? (
                             <Badge variant="outline" className="text-xs border-slate-300 text-slate-600">{emp.inactive_type}</Badge>
                           ) : <span className="text-slate-400">-</span>}
-                        </td>
-                        <td>
-                          <div className="flex gap-1">
-                            <Button size="sm" variant="ghost" onClick={() => handleView(emp)} className="h-7 w-7 p-0 rounded-lg" data-testid={`view-${emp.id}`}>
-                              <Eye className="w-4 h-4 text-slate-500" />
-                            </Button>
-                            {canEdit && (
-                              <>
-                                <Button size="sm" variant="ghost" onClick={() => handleEdit(emp)} className="h-7 w-7 p-0 rounded-lg" data-testid={`edit-${emp.id}`}>
-                                  <Edit className="w-4 h-4 text-blue-500" />
-                                </Button>
-                                {emp.employee_status === 'Inactive' ? (
-                                  <Button size="sm" variant="ghost" onClick={() => handleReactivate(emp)} className="h-7 w-7 p-0 rounded-lg" title="Reactivate" data-testid={`activate-${emp.id}`}>
-                                    <UserCheck className="w-4 h-4 text-emerald-600" />
-                                  </Button>
-                                ) : null}
-                                <DropdownMenu>
-                                  <DropdownMenuTrigger asChild>
-                                    <Button size="sm" variant="ghost" className="h-7 w-7 p-0 rounded-lg" title="More actions" data-testid={`actions-menu-${emp.id}`}>
-                                      <MoreVertical className="w-4 h-4 text-slate-500" />
-                                    </Button>
-                                  </DropdownMenuTrigger>
-                                  <DropdownMenuContent align="end" className="w-64">
-                                    <DropdownMenuLabel>Employee Actions</DropdownMenuLabel>
-                                    <DropdownMenuSeparator />
-                                    <DropdownMenuItem onClick={() => openResetCreds(emp)} data-testid={`reset-creds-${emp.id}`}>
-                                      <KeyRound className="w-4 h-4 mr-2 text-blue-600" />
-                                      <span>Reset Credentials</span>
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem onClick={() => resendCredentialEmail(emp)} data-testid={`resend-cred-email-${emp.id}`}>
-                                      <MailCheck className="w-4 h-4 mr-2 text-emerald-600" />
-                                      <span>Resend Credential Email</span>
-                                    </DropdownMenuItem>
-                                    <DropdownMenuSeparator />
-                                    {emp.employee_status !== 'Inactive' && (
-                                      <DropdownMenuItem onClick={() => handleDelete(emp)} data-testid={`deactivate-${emp.id}`}>
-                                        <UserX className="w-4 h-4 mr-2 text-orange-500" />
-                                        <span>Deactivate Employee</span>
-                                      </DropdownMenuItem>
-                                    )}
-                                    <DropdownMenuItem onClick={() => openForceDelete(emp)} data-testid={`perm-delete-${emp.id}`} className="text-rose-700 focus:text-rose-800 focus:bg-rose-50">
-                                      <Trash2 className="w-4 h-4 mr-2" />
-                                      <span>Delete Permanently</span>
-                                    </DropdownMenuItem>
-                                  </DropdownMenuContent>
-                                </DropdownMenu>
-                              </>
-                            )}
-                          </div>
                         </td>
                       </tr>
                     ))
