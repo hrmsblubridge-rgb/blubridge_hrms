@@ -4280,7 +4280,8 @@ async def get_document_secure_url(
             try:
                 await log_audit(
                     current_user["id"], "view_document", "employee_document",
-                    employee_id, f"Issued inline stream URL for {document_type}",
+                    employee_id, f"Issued inline stream URL for {document_type}"
+                    + (f" (document {document_id})" if document_id else ""),
                 )
             except Exception:
                 pass
@@ -16674,24 +16675,8 @@ async def delete_employee_document(
     await log_audit(current_user["id"], "delete_employee_document", "employee_document", document_id)
 
     # Best-effort Cloudinary purge — runs AFTER the DB delete has committed.
-    # Failure to purge never fails the API call; the orphan is logged instead.
-    pid = document.get("file_public_id")
-    if pid:
-        try:
-            name_hint = document.get("file_name") or document.get("file_url")
-            rtype = _guess_cloudinary_resource_type(name_hint)
-            result = await asyncio.to_thread(
-                cloudinary.uploader.destroy, pid, invalidate=True, resource_type=rtype
-            )
-            if isinstance(result, dict) and result.get("result") == "not found":
-                other = "raw" if rtype == "image" else "image"
-                await asyncio.to_thread(
-                    cloudinary.uploader.destroy, pid, invalidate=True, resource_type=other
-                )
-        except Exception as _e:
-            logger.warning(
-                f"Document {document_id} asset {pid} could not be purged from Cloudinary: {_e}"
-            )
+    await _purge_document_asset(document.get("file_public_id"),
+                                document.get("file_name") or document.get("file_url"), f"Document {document_id}")
 
     return {"message": "Document deleted successfully"}
 

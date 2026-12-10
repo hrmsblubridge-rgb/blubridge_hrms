@@ -1,0 +1,35 @@
+{
+  "summary": "Tested the multi-document Offer Letter feature end to end on the LOCAL test_database (TESTDOC records only). Backend: new pytest file with 10 tests, all passing. It covers POST appending rows with unique ids, PUT replacing only one row (404 for an unknown id or a doc that belongs to another employee), DELETE removing only one row, .txt rejected with 400, employee 403 on POST/PUT/DELETE, secure-url scoped by document_id (employee gets 403 for another employee; admin gets 404 when the doc id does not belong to employee_id), and employee B isolation. Admin UI: the 3 seeded rows each had View/Download/Edit-Replace/Delete and the Upload Document button was visible. A .txt upload was rejected with the toast 'Only PDF, DOC or DOCX files are supported.' Real PDFs TESTDOC_ui_1.pdf and TESTDOC_ui_2.pdf were added as new rows and earlier rows did not change. Edit/Replace on ui_1 with ui_1b changed only that row's name, the row count stayed the same, the toast said 'Document replaced successfully', and the old Cloudinary asset was purged (Admin API returns NotFound). View on ui_2 issued a stream URL that returns application/pdf inline with filename TESTDOC_ui_2.pdf, and the bytes contain 'TESTDOC_ui_2'. Download gave a signed Cloudinary URL for ui_2's public_id, and the bytes were checked the same way. Legacy-row View streamed the demo PDF (131 KB). Cancelling the delete confirm kept the row; accepting removed only that row and showed the 'Document deleted' toast. Employee testdoc_a on /employee/documents saw all 4 offer-letter rows with only View and Download (no replace/delete controls); View and Download on ui_2 returned 200 with the correct file. Employee testdoc_b saw 0 rows and the 'No Offer Letter Available' message. Cleanup: both real uploads were deleted through the admin UI Delete button, and the Cloudinary Admin API returns NotFound for both public_ids. Final state: the 3 original TESTDOC rows. Styling looks the same as before.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "DELETE /api/employees/{eid}/documents/{doc_id}", "issue": "Copies the Cloudinary purge logic inline instead of calling the new _purge_document_asset helper that PUT uses (DRY). The behaviour is the same."},
+      {"endpoint": "GET /api/documents/secure-url", "issue": "The audit log entry for view_document does not record document_id, so with several offer letters you cannot tell which one was viewed."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "EmployeeDocuments (employee Offer Letter card)", "issues": ["The row date uses uploaded_at, but the admin list uses updated_at || uploaded_at. After an Edit/Replace the employee still sees the original upload date. Minor inconsistency."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_offer_letter_multi_docs.py", "/app/test_reports/pytest/offer_multi_docs.xml"],
+  "action_items": [
+    "Optional: in delete_employee_document, call _purge_document_asset instead of the inline duplicate",
+    "Optional: on the employee Offer Letter card, show updated_at || uploaded_at to match the admin view",
+    "Optional: include document_id in the view_document audit details",
+    "FYI: Cloudinary asset blubridge/documents/ggkabbk6oszhctjp4f4k (6.1 MB, created 2026-12-10T13:12Z, before this test run) is not referenced by any employee_documents or onboarding_documents row. It may be an orphan from an earlier dev upload. It was not created by this run and was not touched."
+  ],
+  "critical_code_review_comments": [
+    "The replace flow is correct: setReplaceTarget(doc) is set before the hidden input is clicked, and onChange reads replaceTarget after a re-render. The input value is reset so picking the same file again still fires onChange.",
+    "The stream token carries 'did', and the stream endpoint re-scopes the lookup to {id, employee_id}, so there is no cross-employee access.",
+    "Employees.js is 3300+ lines and server.py is 21k lines. Both are well over the size guideline, but that was already the case."
+  ],
+  "updated_files": ["/app/backend/tests/test_offer_letter_multi_docs.py"],
+  "success_rate": {"backend": "100% (10/10)", "frontend": "100% (all 9 requested flows)"},
+  "seed_data_creation": "None kept. The API tests create fake rows (TESTDOC_api_*, file_public_id=None) and the module teardown deletes them by id. The real UI uploads TESTDOC_ui_1/1b/2 were deleted through the admin UI and purged from Cloudinary.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Admin is admin/pass123 on the local test_database. Employees: testdoc_a / testdoc_b with password Testdoc@123. Employee ids are TESTDOC_emp_a and TESTDOC_emp_b. Open the admin modal at /employees?search=TESTDOC%20Employee%20A, then [data-testid=view-TESTDOC_emp_a], then [data-testid=documents-tab]. The Upload Document file input is #offer-letter-upload (it has no data-testid). Replace uses page.expect_file_chooser on replace-offer-letter-btn-{id}. Delete uses window.confirm. Seeded rows: TESTDOC_legacy_1, plus fake TESTDOC_1.pdf and TESTDOC_2.pdf. The regression file is tests/test_offer_letter_multi_docs.py; run it with -p no:xdist."
+}

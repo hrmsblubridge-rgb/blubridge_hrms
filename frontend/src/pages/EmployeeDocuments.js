@@ -462,7 +462,7 @@ const EmployeeDocuments = () => {
                       <div className="flex items-center gap-4 mt-1 text-sm text-slate-500">
                         <span className="flex items-center gap-1">
                           <Clock className="w-4 h-4" />
-                          {formatDate(offerLetter.uploaded_at)}
+                          {formatDate(offerLetter.updated_at || offerLetter.uploaded_at)}
                         </span>
                         <span className="flex items-center gap-1">
                           <User className="w-4 h-4" />
