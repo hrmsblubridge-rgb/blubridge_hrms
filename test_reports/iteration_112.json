@@ -1,0 +1,21 @@
+{
+  "summary": "Frontend-only test of the Employees table change that moves the Actions column first, on the local test_database with 4 PAREG employees. Desktop 1920: the headers are in the required order: Actions, Employee ID, Name, Email, Department, Team, Designation, Biometric ID, Status, Inactive Type. Every row's first cell shows actions-menu, then view, then edit, in that order and on the same line (same top, left x=349/381/413). The Inactive row (PAREG Dinesh, PAREG_emp_4) also shows activate after edit. The three-dot menu opens with align=start at x=349 and is fully visible. Active rows list Reset Credentials, Resend Credential Email, Deactivate Employee, Delete Permanently. The inactive row lists the same minus Deactivate. The menu was only opened and then closed with Escape; no destructive item was clicked. Eye on EMP0055 opened that employee's details. Edit on PAREG003 opened 'Edit Employee - PAREG003' with the PAREG Madhan values, and it was closed without saving. Sorting by Employee ID, Name and Status works in both directions. Clicking the Actions header does not sort. Searching 'Madhan' returns only that row. The rows-per-page selector opens with options 25-500. Pagination shows Page 1 of 1 with prev and next disabled. Real page changes could not be tested because there are only 4 employees. Tablet 768 and mobile 390: the action icons are visible and do not overlap Employee ID, and the menu stays inside the viewport. sysadmin/pass123: the first column shows only the Eye icon.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Employees page at mobile 390", "issues": ["Already there before this change and not caused by it: the page header button group (Bulk Import / Bulk Deactivate / Add Employee, div.flex.gap-2) is about 697px wide. This makes the whole page scroll sideways (document scrollWidth 697 > 390). The table itself scrolls correctly inside its own overflow-x-auto container."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": ["Optional: let the header action buttons wrap or stack on mobile so the page does not scroll sideways at 390px (this was already the case before the change)."],
+  "critical_code_review_comments": ["Employees.js thead/first td (lines 1396-1468): the change is correct and limited to this area. colSpan=10 still matches the column count. Permission gating (canEdit) is unchanged. The Actions <th> is a plain th, not a SortableTh, which is correct. The Actions th has no data-testid (optional). Employees.js is 3305 lines and should eventually be split."],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A", "frontend": "100%"},
+  "seed_data_creation": "None. No data was changed: no save, deactivate, delete, reset or resend.",
+  "test_credentials": "admin/pass123 (HR) and sysadmin/pass123 work on the local test_database. Note: /app/memory/test_credentials.md lists admin/HrAdmin@2109, which returns 401 on this local DB.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Status filter defaults to Active. To see the inactive PAREG_emp_4, set filter-status to All and click search-btn. Sort testids are sortable-{field}. Rows-per-page testid is employees-rows-per-page. The menu is [role=menu]."
+}
