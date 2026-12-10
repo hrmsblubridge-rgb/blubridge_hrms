@@ -4163,7 +4163,8 @@ _DOC_STREAM_TOKEN_TTL_SECONDS = 600   # 10 minutes – matches the new-tab use c
 _DOC_STREAM_AUD = "doc-stream"        # JWT audience claim, isolates from auth tokens
 
 
-def _mint_doc_stream_token(*, user_id: str, employee_id: str, document_type: str, source: str) -> str:
+def _mint_doc_stream_token(*, user_id: str, employee_id: str, document_type: str, source: str,
+                           document_id: Optional[str] = None) -> str:
     """Mint a short-lived JWT for the document streaming proxy.
 
     Embedded in the URL (query string) because ``window.open`` cannot attach
@@ -4177,6 +4178,7 @@ def _mint_doc_stream_token(*, user_id: str, employee_id: str, document_type: str
         "eid": employee_id,
         "dt": document_type,
         "src": source,
+        "did": document_id,
         "iat": now,
         "exp": now + timedelta(seconds=_DOC_STREAM_TOKEN_TTL_SECONDS),
     }
@@ -4203,6 +4205,7 @@ async def get_document_secure_url(
     disposition: str = Query("inline", regex="^(inline|attachment)$"),
     source: str = Query("onboarding", regex="^(onboarding|employee)$",
                         description="onboarding=KYC docs, employee=HR-issued letters"),
+    document_id: Optional[str] = Query(None, description="Exact employee_documents row (multi-document support)"),
     current_user: dict = Depends(get_current_user),
 ):
     """Generate a short-lived signed Cloudinary download URL for an employee document.
@@ -4226,13 +4229,18 @@ async def get_document_secure_url(
         else [db.employee_documents, db.onboarding_documents]
     )
     doc = None
-    for coll in collections:
-        doc = await coll.find_one(
-            {"employee_id": employee_id, "document_type": document_type},
-            {"_id": 0},
-        )
-        if doc:
-            break
+    if document_id:
+        # Exact row, always scoped to the authorised employee (no cross-employee access).
+        doc = await db.employee_documents.find_one(
+            {"id": document_id, "employee_id": employee_id}, {"_id": 0})
+    else:
+        for coll in collections:
+            doc = await coll.find_one(
+                {"employee_id": employee_id, "document_type": document_type},
+                {"_id": 0},
+            )
+            if doc:
+                break
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
@@ -4258,6 +4266,7 @@ async def get_document_secure_url(
             employee_id=employee_id,
             document_type=document_type,
             source=source,
+            document_id=document_id,
         )
         # Build the absolute stream URL from the request the browser actually
         # made (handles preview vs. prod vs. local dev without configuration).
@@ -4374,13 +4383,18 @@ async def stream_document(token: str = Query(..., min_length=10)):
         else [db.employee_documents, db.onboarding_documents]
     )
     doc = None
-    for coll in collections:
-        doc = await coll.find_one(
-            {"employee_id": employee_id, "document_type": document_type},
-            {"_id": 0},
-        )
-        if doc:
-            break
+    if payload.get("did"):
+        # Exact row, always scoped to the authorised employee (no cross-employee access).
+        doc = await db.employee_documents.find_one(
+            {"id": payload.get("did"), "employee_id": employee_id}, {"_id": 0})
+    else:
+        for coll in collections:
+            doc = await coll.find_one(
+                {"employee_id": employee_id, "document_type": document_type},
+                {"_id": 0},
+            )
+            if doc:
+                break
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
@@ -16546,7 +16560,7 @@ async def get_employee_documents(employee_id: str, current_user: dict = Depends(
     documents = await db.employee_documents.find(
         {"employee_id": employee_id}, 
         {"_id": 0}
-    ).to_list(50)
+    ).sort("uploaded_at", 1).to_list(None)
     
     return {
         "employee_id": employee_id,
@@ -16554,47 +16568,45 @@ async def get_employee_documents(employee_id: str, current_user: dict = Depends(
         "documents": [serialize_doc(d) for d in documents]
     }
 
+async def _purge_document_asset(pid: Optional[str], name_hint: Optional[str], label: str):
+    """Best-effort Cloudinary purge AFTER the DB write; never fails the request."""
+    if not pid:
+        return
+    try:
+        rtype = _guess_cloudinary_resource_type(name_hint)
+        result = await asyncio.to_thread(cloudinary.uploader.destroy, pid, invalidate=True, resource_type=rtype)
+        if isinstance(result, dict) and result.get("result") == "not found":
+            other = "raw" if rtype == "image" else "image"
+            await asyncio.to_thread(cloudinary.uploader.destroy, pid, invalidate=True, resource_type=other)
+    except Exception as _e:
+        logger.warning(f"{label} asset {pid} could not be purged from Cloudinary: {_e}")
+
+
+_ALLOWED_DOC_EXT = (".pdf", ".doc", ".docx")
+
+
+def _check_doc_file_name(name: str):
+    if not (name or "").lower().endswith(_ALLOWED_DOC_EXT):
+        raise HTTPException(status_code=400, detail="Only PDF, DOC or DOCX files are supported.")
+
+
 @api_router.post("/employees/{employee_id}/documents")
 async def upload_employee_document(
     employee_id: str, 
     data: EmployeeDocumentUpload,
     current_user: dict = Depends(get_current_user)
 ):
-    """Upload official document for an employee (Admin only).
-
-    Replacement contract (2026-07-13 — offer-letter bug fix):
-      * Exactly ONE row per (employee_id, document_type) is kept — any
-        pre-existing duplicates (created by an earlier race) are pruned
-        atomically as part of this call.
-      * The old Cloudinary asset is purged AFTER the DB write succeeds
-        (best-effort). Failure to purge never rolls back a successful
-        replacement — orphans are logged for later reaping instead.
-      * If the DB write fails, the caller's freshly-uploaded file is left
-        intact and the previous Offer Letter remains valid.
-    """
+    """Upload an official document for an employee (HR only).
+    Every upload is ADDED as a new row with its own id — existing documents are never replaced."""
     if current_user["role"] not in [UserRole.HR]:
         raise HTTPException(status_code=403, detail="Permission denied")
-    
     employee = await db.employees.find_one({"id": employee_id}, {"_id": 0})
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
-    
-    # Load every row of this document_type (race-safe — normally 0 or 1).
-    existing_docs = await db.employee_documents.find({
-        "employee_id": employee_id,
-        "document_type": data.document_type,
-    }, {"_id": 0}).to_list(50)
-    # Keep the most-recent row as the primary to update in place.
-    existing_docs.sort(
-        key=lambda d: (d.get("updated_at") or d.get("uploaded_at") or ""),
-        reverse=True,
-    )
-    primary = existing_docs[0] if existing_docs else None
-    dupes = existing_docs[1:] if len(existing_docs) > 1 else []
-
+    _check_doc_file_name(data.file_name)
     now_iso = get_ist_now().isoformat()
     doc = {
-        "id": primary["id"] if primary else str(uuid.uuid4()),
+        "id": str(uuid.uuid4()),
         "employee_id": employee_id,
         "document_type": data.document_type,
         "file_url": data.file_url,
@@ -16603,75 +16615,42 @@ async def upload_employee_document(
         "file_public_id": data.file_public_id,
         "uploaded_by": current_user["id"],
         "uploaded_by_name": current_user.get("name"),
-        "uploaded_at": (primary or {}).get("uploaded_at") or now_iso,
+        "uploaded_at": now_iso,
         "updated_at": now_iso,
     }
+    await db.employee_documents.insert_one(doc.copy())
+    await log_audit(current_user["id"], "upload_employee_document", "employee_document", doc["id"],
+                    f"Uploaded {data.file_name} for {employee.get('full_name')}")
+    return {"message": "Document uploaded successfully", "document": serialize_doc(doc)}
 
-    # Public IDs of Cloudinary assets that must be purged AFTER the DB write.
-    # Only queue an ID for deletion when its content differs from the new
-    # upload (guard against the caller re-submitting the same file).
-    old_public_ids: list = []
-    def _queue_old(pid, name_hint):
-        if pid and pid != data.file_public_id:
-            old_public_ids.append((pid, name_hint))
 
-    if primary:
-        result = await db.employee_documents.update_one(
-            {"id": primary["id"]},
-            {"$set": {
-                "file_url": data.file_url,
-                "file_name": data.file_name,
-                "file_type": data.file_type,
-                "file_public_id": data.file_public_id,
-                "uploaded_by": current_user["id"],
-                "uploaded_by_name": current_user.get("name"),
-                "updated_at": now_iso,
-            }}
-        )
-        # If the primary row disappeared between find + update (highly
-        # unlikely), fall through to insert to avoid leaving the employee
-        # without an Offer Letter.
-        if result.matched_count == 0:
-            await db.employee_documents.insert_one(doc.copy())
-            await log_audit(current_user["id"], "upload_employee_document", "employee_document", doc["id"], f"Uploaded {data.document_type} for {employee.get('full_name')}")
-        else:
-            _queue_old(primary.get("file_public_id"), primary.get("file_name") or primary.get("file_url"))
-            await log_audit(current_user["id"], "update_employee_document", "employee_document", primary["id"], f"Updated {data.document_type} for {employee.get('full_name')}")
-    else:
-        await db.employee_documents.insert_one(doc.copy())
-        await log_audit(current_user["id"], "upload_employee_document", "employee_document", doc["id"], f"Uploaded {data.document_type} for {employee.get('full_name')}")
-
-    # Prune any race-condition duplicate rows so the employee is left with
-    # exactly ONE Offer Letter record, and queue their Cloudinary assets for
-    # deletion too (they are orphans by definition).
-    if dupes:
-        dupe_ids = [d["id"] for d in dupes]
-        await db.employee_documents.delete_many({"id": {"$in": dupe_ids}})
-        for d in dupes:
-            _queue_old(d.get("file_public_id"), d.get("file_name") or d.get("file_url"))
-
-    # Best-effort Cloudinary purge — runs AFTER the DB is in its final state
-    # so a failure here can never leave the employee without an Offer Letter.
-    for pid, name_hint in old_public_ids:
-        try:
-            rtype = _guess_cloudinary_resource_type(name_hint)
-            result = await asyncio.to_thread(
-                cloudinary.uploader.destroy, pid, invalidate=True, resource_type=rtype
-            )
-            # Cloudinary returns {"result": "not found"} when the asset lives
-            # under a different resource_type than we guessed. Retry with the
-            # other bucket so orphans in either place get cleaned up.
-            if isinstance(result, dict) and result.get("result") == "not found":
-                other = "raw" if rtype == "image" else "image"
-                await asyncio.to_thread(
-                    cloudinary.uploader.destroy, pid, invalidate=True, resource_type=other
-                )
-        except Exception as _e:
-            logger.warning(
-                f"Old {data.document_type} asset {pid} could not be purged from Cloudinary: {_e}"
-            )
-    
-    return {"message": f"Document uploaded successfully", "document": serialize_doc(doc)}
+@api_router.put("/employees/{employee_id}/documents/{document_id}")
+async def replace_employee_document(
+    employee_id: str,
+    document_id: str,
+    data: EmployeeDocumentUpload,
+    current_user: dict = Depends(get_current_user),
+):
+    """Replace the file of ONE document (HR only). Other documents are untouched."""
+    if current_user["role"] not in [UserRole.HR]:
+        raise HTTPException(status_code=403, detail="Permission denied")
+    existing = await db.employee_documents.find_one({"id": document_id, "employee_id": employee_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Document not found")
+    _check_doc_file_name(data.file_name)
+    now_iso = get_ist_now().isoformat()
+    await db.employee_documents.update_one({"id": document_id, "employee_id": employee_id}, {"$set": {
+        "file_url": data.file_url, "file_name": data.file_name, "file_type": data.file_type,
+        "file_public_id": data.file_public_id, "uploaded_by": current_user["id"],
+        "uploaded_by_name": current_user.get("name"), "updated_at": now_iso,
+    }})
+    await log_audit(current_user["id"], "replace_employee_document", "employee_document", document_id,
+                    f"Replaced {existing.get('file_name')} with {data.file_name}")
+    if existing.get("file_public_id") != data.file_public_id:
+        await _purge_document_asset(existing.get("file_public_id"),
+                                    existing.get("file_name") or existing.get("file_url"), f"Document {document_id}")
+    doc = await db.employee_documents.find_one({"id": document_id}, {"_id": 0})
+    return {"message": "Document replaced successfully", "document": serialize_doc(doc)}
 
 @api_router.delete("/employees/{employee_id}/documents/{document_id}")
 async def delete_employee_document(
@@ -16729,7 +16708,7 @@ async def get_my_documents(current_user: dict = Depends(get_current_user)):
     documents = await db.employee_documents.find(
         {"employee_id": employee_id}, 
         {"_id": 0}
-    ).to_list(50)
+    ).sort("uploaded_at", 1).to_list(None)
     
     return {
         "documents": [serialize_doc(d) for d in documents]

@@ -135,7 +135,7 @@ const EmployeeDocuments = () => {
     );
   };
 
-  const offerLetter = documents.find((d) => d.document_type === 'offer_letter');
+  const offerLetters = documents.filter((d) => d.document_type === 'offer_letter');
 
   // ===== Onboarding upload handlers =====
   const triggerUpload = (docType) => {
@@ -449,8 +449,10 @@ const EmployeeDocuments = () => {
               </div>
             </CardHeader>
             <CardContent className="p-6">
-              {offerLetter ? (
-                <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+              {offerLetters.length ? (
+                <div className="space-y-4" data-testid="offer-letter-list">
+                {offerLetters.map((offerLetter) => (
+                <div key={offerLetter.id} className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4" data-testid={`offer-letter-row-${offerLetter.id}`}>
                   <div className="flex items-center gap-4">
                     <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center shadow-lg shadow-blue-200">
                       <File className="w-7 h-7 text-white" />
@@ -476,12 +478,13 @@ const EmployeeDocuments = () => {
                         viewSecureDocument({
                           employeeId: user?.employee_id,
                           documentType: 'offer_letter',
+                          documentId: offerLetter.id,
                           fallbackUrl: offerLetter.file_url,
                           source: 'employee',
                         })
                       }
                       className="rounded-xl"
-                      data-testid="view-offer-btn"
+                      data-testid={`view-offer-btn-${offerLetter.id}`}
                     >
                       <ExternalLink className="w-4 h-4 mr-2" />
                       View
@@ -491,18 +494,21 @@ const EmployeeDocuments = () => {
                         downloadSecureDocument({
                           employeeId: user?.employee_id,
                           documentType: 'offer_letter',
+                          documentId: offerLetter.id,
                           fileName: offerLetter.file_name,
                           fallbackUrl: offerLetter.file_url,
                           source: 'employee',
                         })
                       }
                       className="bg-[#063c88] hover:bg-[#052d66] rounded-xl"
-                      data-testid="download-offer-btn"
+                      data-testid={`download-offer-btn-${offerLetter.id}`}
                     >
                       <Download className="w-4 h-4 mr-2" />
                       Download
                     </Button>
                   </div>
+                </div>
+                ))}
                 </div>
               ) : (
                 <div className="text-center py-10">
@@ -564,6 +570,7 @@ const EmployeeDocuments = () => {
                                   viewSecureDocument({
                                     employeeId: user?.employee_id,
                                     documentType: doc.document_type,
+                                    documentId: doc.id,
                                     fallbackUrl: doc.file_url,
                                     source: 'employee',
                                   })
@@ -580,6 +587,7 @@ const EmployeeDocuments = () => {
                                   downloadSecureDocument({
                                     employeeId: user?.employee_id,
                                     documentType: doc.document_type,
+                                    documentId: doc.id,
                                     fileName: doc.file_name,
                                     fallbackUrl: doc.file_url,
                                     source: 'employee',

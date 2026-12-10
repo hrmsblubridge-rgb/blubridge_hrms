@@ -189,7 +189,9 @@ const Employees = () => {
   const [loadingDocuments, setLoadingDocuments] = useState(false);
   const [uploadingDocument, setUploadingDocument] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);  // 0–100 for Offer Letter upload
-  const [uploadPhase, setUploadPhase] = useState('');       // 'compressing' | 'uploading' | ''
+  const [uploadPhase, setUploadPhase] = useState('');
+  const [replaceTarget, setReplaceTarget] = useState(null);  // document being Edit/Replaced
+  const replaceInputRef = useRef(null);       // 'compressing' | 'uploading' | ''
   
   // Salary state
   const [salaryData, setSalaryData] = useState(null);
@@ -519,8 +521,13 @@ const Employees = () => {
   // chunked-upload protocol (single POST works up to ~10 MB on the free plan,
   // which is why replaces of larger PDFs used to fail with "File size too
   // large"). Chunked path is used for anything ≥ 5 MB.
-  const handleUploadOfferLetter = async (file) => {
+  // `replaceDoc` set → Edit/Replace only that document (PUT); otherwise a NEW document is added (POST).
+  const handleUploadOfferLetter = async (file, replaceDoc = null) => {
     if (!selectedEmployee) return;
+    const saveDocRef = (payload) => (replaceDoc
+      ? axios.put(`${API}/employees/${selectedEmployee.id}/documents/${replaceDoc.id}`, payload, { headers: getAuthHeaders(), timeout: 60000 })
+      : axios.post(`${API}/employees/${selectedEmployee.id}/documents`, payload, { headers: getAuthHeaders(), timeout: 60000 }));
+    const doneMsg = replaceDoc ? 'Document replaced successfully' : 'Document uploaded successfully';
 
     // Client-side guards — surface errors immediately instead of letting the
     // browser hang on a doomed Cloudinary upload.
@@ -593,14 +600,14 @@ const Employees = () => {
             toast.success(
               `Compressed on server: ${(original_bytes / 1024 / 1024).toFixed(1)} MB → ${(final_bytes / 1024 / 1024).toFixed(1)} MB`
             );
-            await axios.post(`${API}/employees/${selectedEmployee.id}/documents`, {
+            await saveDocRef({
               file_url: secure_url,
               file_name: uploadFile.name,
               file_type: 'application/pdf',
               file_public_id: public_id,
               document_type: 'offer_letter',
-            }, { headers: getAuthHeaders(), timeout: 60000 });
-            toast.success('Offer letter uploaded successfully');
+            });
+            toast.success(doneMsg);
             await fetchDocuments(selectedEmployee.id);
             return;
           } catch (srvErr) {
@@ -698,15 +705,15 @@ const Employees = () => {
 
       // Save document reference to backend (backend swaps the DB row and
       // purges the old Cloudinary asset — see upload_employee_document).
-      await axios.post(`${API}/employees/${selectedEmployee.id}/documents`, {
+      await saveDocRef({
         file_url: cloudinaryData.secure_url,
         file_name: uploadFile.name,
         file_type: uploadFile.type,
         file_public_id: cloudinaryData.public_id,
         document_type: 'offer_letter'
-      }, { headers: getAuthHeaders(), timeout: 60000 });
+      });
 
-      toast.success('Offer letter uploaded successfully');
+      toast.success(doneMsg);
       await fetchDocuments(selectedEmployee.id);
     } catch (error) {
       console.error('Upload error:', error);
@@ -720,10 +727,8 @@ const Employees = () => {
   };
 
   // Delete offer letter (removes DB row + purges Cloudinary asset server-side)
-  const handleDeleteOfferLetter = async () => {
-    if (!selectedEmployee) return;
-    const doc = documentsData?.documents?.find(d => d.document_type === 'offer_letter');
-    if (!doc) return;
+  const handleDeleteOfferLetter = async (doc) => {
+    if (!selectedEmployee || !doc) return;
     const name = doc.file_name || 'this Offer Letter';
     if (!window.confirm(`Delete “${name}”? This cannot be undone.`)) return;
     try {
@@ -731,7 +736,7 @@ const Employees = () => {
         `${API}/employees/${selectedEmployee.id}/documents/${doc.id}`,
         { headers: getAuthHeaders(), timeout: 30000 }
       );
-      toast.success('Offer letter deleted');
+      toast.success('Document deleted');
       await fetchDocuments(selectedEmployee.id);
     } catch (error) {
       const detail = error?.response?.data?.detail || error?.message || 'Failed to delete offer letter';
@@ -2226,36 +2231,39 @@ const Employees = () => {
                           </div>
                         </div>
                         
-                        {/* Existing Offer Letter */}
-                        {documentsData?.documents?.find(d => d.document_type === 'offer_letter') ? (
-                          <div className="p-4 bg-white rounded-xl border border-slate-200">
-                            <div className="flex items-center justify-between">
-                              <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-lg bg-blue-100 flex items-center justify-center">
+                        {/* Uploaded documents — one row per document */}
+                        {documentsData?.documents?.some(d => d.document_type === 'offer_letter') ? (
+                          <div className="space-y-3" data-testid="offer-letter-list">
+                          {documentsData.documents.filter(d => d.document_type === 'offer_letter').map((doc) => (
+                          <div key={doc.id} className="p-4 bg-white rounded-xl border border-slate-200" data-testid={`offer-letter-row-${doc.id}`}>
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-10 h-10 rounded-lg bg-blue-100 flex items-center justify-center flex-shrink-0">
                                   <File className="w-5 h-5 text-blue-600" />
                                 </div>
-                                <div>
-                                  <p className="font-medium text-slate-900">
-                                    {documentsData.documents.find(d => d.document_type === 'offer_letter')?.file_name || 'Offer Letter'}
+                                <div className="min-w-0">
+                                  <p className="font-medium text-slate-900 truncate" data-testid={`offer-letter-name-${doc.id}`}>
+                                    {doc.file_name || 'Offer Letter'}
                                   </p>
                                   <p className="text-xs text-slate-500">
-                                    Uploaded by {documentsData.documents.find(d => d.document_type === 'offer_letter')?.uploaded_by_name} • {formatDate(documentsData.documents.find(d => d.document_type === 'offer_letter')?.uploaded_at)}
+                                    Uploaded by {doc.uploaded_by_name} • {formatDate(doc.updated_at || doc.uploaded_at)}
                                   </p>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <button
                                   type="button"
                                   onClick={() =>
                                     viewSecureDocument({
                                       employeeId: selectedEmployee?.id,
                                       documentType: 'offer_letter',
-                                      fallbackUrl: documentsData.documents.find(d => d.document_type === 'offer_letter')?.file_url,
+                                      documentId: doc.id,
+                                      fallbackUrl: doc.file_url,
                                       source: 'employee',
                                     })
                                   }
                                   className="flex items-center gap-1 px-3 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                                  data-testid="view-offer-letter-btn"
+                                  data-testid={`view-offer-letter-btn-${doc.id}`}
                                 >
                                   <ExternalLink className="w-4 h-4" />
                                   View
@@ -2266,34 +2274,69 @@ const Employees = () => {
                                     downloadSecureDocument({
                                       employeeId: selectedEmployee?.id,
                                       documentType: 'offer_letter',
-                                      fileName: documentsData.documents.find(d => d.document_type === 'offer_letter')?.file_name,
-                                      fallbackUrl: documentsData.documents.find(d => d.document_type === 'offer_letter')?.file_url,
+                                      documentId: doc.id,
+                                      fileName: doc.file_name,
+                                      fallbackUrl: doc.file_url,
                                       source: 'employee',
                                     })
                                   }
                                   className="flex items-center gap-1 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
-                                  data-testid="download-offer-letter-btn"
+                                  data-testid={`download-offer-letter-btn-${doc.id}`}
                                 >
                                   <Download className="w-4 h-4" />
                                   Download
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={handleDeleteOfferLetter}
-                                  className="flex items-center gap-1 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                                  data-testid="delete-offer-letter-btn"
-                                  title="Delete offer letter"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                  Delete
-                                </button>
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    disabled={uploadingDocument}
+                                    onClick={() => { setReplaceTarget(doc); replaceInputRef.current?.click(); }}
+                                    className="flex items-center gap-1 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-lg transition-colors disabled:opacity-50"
+                                    data-testid={`replace-offer-letter-btn-${doc.id}`}
+                                    title="Edit / Replace this document"
+                                  >
+                                    {uploadingDocument && replaceTarget?.id === doc.id
+                                      ? <Loader2 className="w-4 h-4 animate-spin" />
+                                      : <Upload className="w-4 h-4" />}
+                                    Edit / Replace
+                                  </button>
+                                )}
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteOfferLetter(doc)}
+                                    className="flex items-center gap-1 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                    data-testid={`delete-offer-letter-btn-${doc.id}`}
+                                    title="Delete document"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                    Delete
+                                  </button>
+                                )}
                               </div>
                             </div>
+                          </div>
+                          ))}
                           </div>
                         ) : (
                           <div className="p-4 bg-slate-50 rounded-xl border-2 border-dashed border-slate-200 text-center">
                             <p className="text-sm text-slate-500 mb-2">No offer letter uploaded yet</p>
                           </div>
+                        )}
+                        {canEdit && (
+                          <input
+                            type="file"
+                            ref={replaceInputRef}
+                            className="hidden"
+                            accept=".pdf,.doc,.docx"
+                            data-testid="replace-offer-letter-input"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              const target = replaceTarget;
+                              if (f && target) handleUploadOfferLetter(f, target).finally(() => setReplaceTarget(null));
+                            }}
+                          />
                         )}
                         
                         {/* Upload Button */}
@@ -2329,7 +2372,7 @@ const Employees = () => {
                                   ? (uploadPhase === 'compressing'
                                       ? `Compressing PDF… ${uploadProgress}%`
                                       : `Uploading… ${uploadProgress}%`)
-                                  : documentsData?.documents?.find(d => d.document_type === 'offer_letter') ? 'Replace Offer Letter' : 'Upload Offer Letter'}
+                                  : 'Upload Document'}
                               </span>
                             </label>
                             {uploadingDocument && (

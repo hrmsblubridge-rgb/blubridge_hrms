@@ -56,7 +56,7 @@ function _authToken() {
  * @returns {Promise<string|null>}     - Signed URL, or null on failure.
  */
 export async function fetchSignedDocumentUrl({
-  employeeId, documentType, disposition = 'inline', source = 'onboarding',
+  employeeId, documentType, disposition = 'inline', source = 'onboarding', documentId,
 }) {
   if (!employeeId || !documentType) return null;
   const token = _authToken();
@@ -66,7 +66,10 @@ export async function fetchSignedDocumentUrl({
   }
   try {
     const res = await axios.get(`${API}/documents/secure-url`, {
-      params: { employee_id: employeeId, document_type: documentType, disposition, source },
+      params: {
+        employee_id: employeeId, document_type: documentType, disposition, source,
+        ...(documentId ? { document_id: documentId } : {}),
+      },
       headers: { Authorization: `Bearer ${token}` },
     });
     return res.data?.url || null;
@@ -98,7 +101,7 @@ export async function fetchSignedDocumentUrl({
  * footgun).
  */
 export async function viewSecureDocument({
-  employeeId, documentType, source = 'onboarding',
+  employeeId, documentType, source = 'onboarding', documentId,
 }) {
   // 1) Open the placeholder tab on the user gesture so popup blockers allow it.
   //    DO NOT pass `noopener,noreferrer` here — see comment above.
@@ -120,7 +123,7 @@ export async function viewSecureDocument({
     newTab.document.close();
   } catch (_) { /* best-effort */ }
 
-  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source });
+  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source, documentId });
   if (!url) {
     // No silent fallback to the raw URL (guaranteed 401 for PDFs). Close
     // the placeholder tab; fetchSignedDocumentUrl already toasted the error.
@@ -147,9 +150,9 @@ export async function viewSecureDocument({
  * original filename (Cloudinary Content-Disposition supplies it too).
  */
 export async function downloadSecureDocument({
-  employeeId, documentType, fileName, source = 'onboarding',
+  employeeId, documentType, fileName, source = 'onboarding', documentId,
 }) {
-  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'attachment', source });
+  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'attachment', source, documentId });
   if (!url) {
     // Same as view: no broken fallback.
     return;
