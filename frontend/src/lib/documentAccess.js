@@ -73,31 +73,13 @@ export async function fetchSignedDocumentUrl({
       headers: { Authorization: `Bearer ${token}` },
     });
     const url = res.data?.url || null;
-    // The backend builds stream links from its own host (e.g. onrender.com);
-    // always serve them from our configured API domain instead.
+    // Serve stream links from the site's own domain (static-site rewrite
+    // /api/documents/stream → backend), never the backend host.
     const m = url && url.match(/\/api\/documents\/stream\?.*$/);
-    return m ? `${process.env.REACT_APP_BACKEND_URL}${m[0]}` : url;
+    return m ? `${window.location.origin}${m[0]}` : url;
   } catch (err) {
     const detail = err?.response?.data?.detail || err?.message || 'Failed to load document';
     toast.error(detail);
-    return null;
-  }
-}
-
-// Same-domain viewer (https://<site>/documents/<file name>). Needs the
-// /documents/* rewrite to the backend; returns null when it isn't configured.
-async function _sameDomainViewPath({ employeeId, documentType, source, documentId }) {
-  const token = _authToken();
-  if (!token || !employeeId || !documentType) return null;
-  try {
-    const res = await axios.get(`${window.location.origin}/documents/__grant`, {
-      params: { employee_id: employeeId, document_type: documentType, source, ...(documentId ? { document_id: documentId } : {}) },
-      headers: { Authorization: `Bearer ${token}` },
-      withCredentials: true,
-    });
-    const path = res.data?.path;
-    return typeof path === 'string' && path.startsWith('/documents/') ? `${window.location.origin}${path}` : null;
-  } catch {
     return null;
   }
 }
@@ -145,8 +127,7 @@ export async function viewSecureDocument({
     newTab.document.close();
   } catch (_) { /* best-effort */ }
 
-  const pretty = await _sameDomainViewPath({ employeeId, documentType, source, documentId });
-  const url = pretty || await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source, documentId });
+  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source, documentId });
   if (!url) {
     // No silent fallback to the raw URL (guaranteed 401 for PDFs). Close
     // the placeholder tab; fetchSignedDocumentUrl already toasted the error.
