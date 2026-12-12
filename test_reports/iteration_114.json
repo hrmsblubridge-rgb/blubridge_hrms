@@ -1,0 +1,23 @@
+{
+  "summary": "Verified shared-email login fix, login network-retry and friendly error, and offer-letter upload keeping its original file name with no 'compress' text shown. Backend: 13/13 pytest passed (shared email -> correct account per password, case/whitespace-insensitive, username login, cross-password rejection, regex-injection safe, admin/pass123). Frontend: all requested flows passed.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/test_shared_email_login.py", "/app/test_reports/pytest/iter114.xml"],
+  "action_items": [
+    "Optional: some error-path messages still contain the word 'compress' and would show if a fallback fails: Employees.js toast 'Server compression failed' default, the non-PDF >10MB toast 'please compress or convert to PDF', and backend /documents/compress-upload/finish details 'PDF compression failed: ...' / 'Could not compress the PDF below 10 MB'. Reword them if the user wants no 'compress' text anywhere."
+  ],
+  "critical_code_review_comments": [
+    "server.py login(): the is_active check runs only on the account whose password matched, which is correct. If two accounts share an email AND a password, the exact-username sort decides, otherwise the one stored first wins. That is acceptable.",
+    "AuthContext login(): retries only when there is no response or the status is 502/503/504; a 401 is never retried (confirmed: 1 request, 'Invalid credentials' shown in about 0.5s). The worst-case wait with backoff is about 7.5s plus request time."
+  ],
+  "updated_files": ["/app/backend/tests/test_shared_email_login.py"],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "None. Used existing synthetic users testlogin_one/testlogin_two and employee TESTDOC_emp_a. The uploaded TESTDOC_name_check.pdf was deleted through the UI and the DB check found no leftover row.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "UI results: shared email + Shared@111 -> TESTLOGIN one; + Shared@222 -> TESTLOGIN two; testlogin_two/Shared@222 OK; admin/pass123 OK; logout button works. Network simulation with page.route aborting POST /api/auth/login: abort the first 2 -> 3rd attempt succeeds (~7.9s); abort all -> 3 attempts, then the toast 'Server is not reachable right now. Please check your internet and try again in a minute.' Upload of a 13.8MB PDF: labels seen were only 'Preparing… x%' and 'Uploading… x%'; the only toast was 'Document uploaded successfully'; the saved file_name was TESTDOC_name_check.pdf (client compression path)."
+}

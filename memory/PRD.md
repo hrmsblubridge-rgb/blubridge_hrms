@@ -3234,3 +3234,4 @@ RULE: never run payroll test files that seed employees without verified cleanup
 - Tested: iteration_111 (backend 10/10, frontend 9/9) + tests/test_offer_letter_multi_docs.py.
 - 2026-11-24 Employee list: Actions column moved first; icons ⋮ → View → Edit (→ Reactivate for Inactive); menu align=start. iteration_112 pass.
 - 2026-12-12 Employee document upload limit raised to 40 MB (frontend + compress-upload cap). iteration_113 pass.
+- 2026-12-12 Login: password checked against all accounts sharing an email (2 live office_admin share one); login retries on network/5xx; upload keeps original filename, no 'compress' wording. iteration_114 pass.
