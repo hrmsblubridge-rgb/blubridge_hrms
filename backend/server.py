@@ -5273,12 +5273,17 @@ async def get_employees(
     if sort_by in _EMPLOYEE_SORT_FIELDS:
         # Sort the whole matching set before paginating: natural/numeric-aware,
         # case-insensitive, empty values last, stable tie-break on `id`.
+        # Sort on exactly what the table displays (trimmed; Employee ID falls back to emp_id).
+        _txt = lambda f: {"$trim": {"input": {"$ifNull": [{"$toString": f"${f}"}, ""]}}}
+        sort_key = ({"$cond": [{"$gt": [{"$strLenCP": _txt("custom_employee_id")}, 0]}, _txt("custom_employee_id"), _txt("emp_id")]}
+                    if sort_by == "custom_employee_id" else _txt(sort_by))
         pipeline = [
             {"$match": query},
-            {"$addFields": {"_sort_empty": {"$cond": [{"$in": [{"$ifNull": [f"${sort_by}", ""]}, ["", "-"]]}, 1, 0]}}},
-            {"$sort": {"_sort_empty": 1, sort_by: 1 if sort_dir == "asc" else -1, "id": 1}},
+            {"$addFields": {"_sort_key": sort_key}},
+            {"$addFields": {"_sort_empty": {"$cond": [{"$in": ["$_sort_key", ["", "-"]]}, 1, 0]}}},
+            {"$sort": {"_sort_empty": 1, "_sort_key": 1 if sort_dir == "asc" else -1, "id": 1}},
             {"$skip": skip}, {"$limit": limit},
-            {"$project": {"_id": 0, "_sort_empty": 0}},
+            {"$project": {"_id": 0, "_sort_empty": 0, "_sort_key": 0}},
         ]
         page_query = db.employees.aggregate(pipeline, collation={"locale": "en", "strength": 2, "numericOrdering": True}).to_list(limit)
     else:
