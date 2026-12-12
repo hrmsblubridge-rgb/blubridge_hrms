@@ -61,6 +61,7 @@ _ALLOW_RULES: list[tuple[set[str], re.Pattern]] = [
     # --- own onboarding / documents ---
     ({"GET", "POST"}, re.compile(r"^/api/onboarding/(my-status|upload-document|submit)$")),
     ({"GET"}, re.compile(r"^/api/documents/secure-url$")),
+    ({"GET"}, re.compile(r"^/api/documents/view/__grant$")),
     ({"POST"}, re.compile(r"^/api/documents/compress-upload/(chunk|finish)$")),
     ({"GET"}, re.compile(r"^/api/cloudinary/signature$")),
     ({"POST"}, re.compile(r"^/api/upload$")),

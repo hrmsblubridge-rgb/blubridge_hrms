@@ -54,6 +54,7 @@ _EMPLOYEE_ALLOW = [
     ({"GET"}, re.compile(r"^/api/onboarding/my-status$")),
     ({"POST"}, re.compile(r"^/api/onboarding/(upload-document|submit)$")),
     ({"GET"}, re.compile(r"^/api/documents/secure-url$")),
+    ({"GET"}, re.compile(r"^/api/documents/view/__grant$")),
     ({"POST"}, re.compile(r"^/api/documents/compress-upload/(chunk|finish)$")),
     ({"GET"}, re.compile(r"^/api/notifications(/unread-count)?$")),
     ({"PUT", "POST"}, re.compile(r"^/api/notifications/([^/]+/read|mark-all-read)$")),

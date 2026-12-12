@@ -84,6 +84,24 @@ export async function fetchSignedDocumentUrl({
   }
 }
 
+// Same-domain viewer (https://<site>/documents/<file name>). Needs the
+// /documents/* rewrite to the backend; returns null when it isn't configured.
+async function _sameDomainViewPath({ employeeId, documentType, source, documentId }) {
+  const token = _authToken();
+  if (!token || !employeeId || !documentType) return null;
+  try {
+    const res = await axios.get(`${window.location.origin}/documents/__grant`, {
+      params: { employee_id: employeeId, document_type: documentType, source, ...(documentId ? { document_id: documentId } : {}) },
+      headers: { Authorization: `Bearer ${token}` },
+      withCredentials: true,
+    });
+    const path = res.data?.path;
+    return typeof path === 'string' && path.startsWith('/documents/') ? `${window.location.origin}${path}` : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Open a document in a new tab using a signed URL (View action).
  *
@@ -127,7 +145,8 @@ export async function viewSecureDocument({
     newTab.document.close();
   } catch (_) { /* best-effort */ }
 
-  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source, documentId });
+  const pretty = await _sameDomainViewPath({ employeeId, documentType, source, documentId });
+  const url = pretty || await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source, documentId });
   if (!url) {
     // No silent fallback to the raw URL (guaranteed 401 for PDFs). Close
     // the placeholder tab; fetchSignedDocumentUrl already toasted the error.

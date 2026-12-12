@@ -6,6 +6,8 @@ from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
 import os
+from urllib.parse import quote
+from fastapi.responses import JSONResponse
 import logging
 import asyncio
 import re
@@ -4399,6 +4401,10 @@ async def stream_document(token: str = Query(..., min_length=10)):
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    return await _stream_doc_bytes(doc, document_type)
+
+
+async def _stream_doc_bytes(doc: dict, document_type: str):
     public_id = doc.get("file_public_id")
     file_url = doc.get("file_url")
     file_name = doc.get("file_name") or f"{document_type}"
@@ -4458,6 +4464,103 @@ async def stream_document(token: str = Query(..., min_length=10)):
         "X-Content-Type-Options": "nosniff",
     }
     return StreamingResponse(_iter_bytes(), media_type=content_type, headers=headers)
+
+
+# ---------------------------------------------------------------------------
+# Same-domain document viewer: https://blubrg.com/documents/<file_name>
+# The static site rewrites /documents/* → /api/documents/view/*. Access rides
+# in a short-lived HttpOnly cookie (no token in the URL); every request
+# re-checks session, user, role/ownership and the exact document row.
+# ---------------------------------------------------------------------------
+_DOC_VIEW_COOKIE = "bb_doc_grants"
+_DOC_VIEW_AUD = "doc-view"
+_DOC_VIEW_TTL = 1800
+
+
+def _doc_view_name(file_name: Optional[str], document_type: str) -> str:
+    name = re.sub(r'[\\/\x00-\x1f"?#%]+', "_", (file_name or "").strip()) or f"{document_type}.pdf"
+    return name[:180]
+
+
+def _read_doc_grants(request: Request) -> dict:
+    raw = request.cookies.get(_DOC_VIEW_COOKIE)
+    if not raw:
+        return {}
+    try:
+        return jwt.decode(raw, JWT_SECRET, algorithms=[JWT_ALGORITHM], audience=_DOC_VIEW_AUD)
+    except jwt.InvalidTokenError:
+        return {}
+
+
+@api_router.get("/documents/view/__grant")
+async def grant_document_view(
+    request: Request,
+    employee_id: str = Query(...),
+    document_type: str = Query(...),
+    source: str = Query("onboarding", regex="^(onboarding|employee)$"),
+    document_id: Optional[str] = Query(None),
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    current_user: dict = Depends(get_current_user),
+):
+    role = current_user.get("role")
+    is_privileged = role in (UserRole.HR, UserRole.SYSTEM_ADMIN, UserRole.OFFICE_ADMIN)
+    if not (is_privileged or current_user.get("employee_id") == employee_id):
+        raise HTTPException(status_code=403, detail="Permission denied")
+    doc = await _find_view_doc(employee_id, document_type, source, document_id)
+    if not doc or not (doc.get("file_public_id") or doc.get("file_url")):
+        raise HTTPException(status_code=404, detail="Document not found")
+    name = _doc_view_name(doc.get("file_name"), document_type)
+    session_id = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM]).get("session_id")
+    prev = _read_doc_grants(request)
+    grants = [g for g in (prev.get("g") or []) if g.get("n") != name] if prev.get("uid") == current_user["id"] else []
+    grants = ([{"n": name, "eid": employee_id, "dt": document_type, "src": source,
+                "did": doc.get("id") if document_id else None}] + grants)[:15]
+    now = datetime.now(timezone.utc)
+    cookie = jwt.encode({"aud": _DOC_VIEW_AUD, "uid": current_user["id"], "sid": session_id, "g": grants,
+                         "iat": now, "exp": now + timedelta(seconds=_DOC_VIEW_TTL)},
+                        JWT_SECRET, algorithm=JWT_ALGORITHM)
+    if is_privileged:
+        try:
+            await log_audit(current_user["id"], "view_document", "employee_document", employee_id,
+                            f"Opened {document_type} in same-domain viewer")
+        except Exception:
+            pass
+    resp = JSONResponse({"path": f"/documents/{quote(name)}"}, headers={"Cache-Control": "no-store"})
+    resp.set_cookie(_DOC_VIEW_COOKIE, cookie, max_age=_DOC_VIEW_TTL, path="/documents",
+                    httponly=True, secure=True, samesite="lax")
+    return resp
+
+
+async def _find_view_doc(employee_id, document_type, source, document_id):
+    if document_id:
+        return await db.employee_documents.find_one({"id": document_id, "employee_id": employee_id}, {"_id": 0})
+    colls = ([db.onboarding_documents, db.employee_documents] if source == "onboarding"
+             else [db.employee_documents, db.onboarding_documents])
+    for coll in colls:
+        doc = await coll.find_one({"employee_id": employee_id, "document_type": document_type}, {"_id": 0})
+        if doc:
+            return doc
+    return None
+
+
+@api_router.get("/documents/view/{file_name:path}")
+async def view_document_same_domain(file_name: str, request: Request):
+    denied = HTTPException(status_code=404, detail="Document not found or access expired — reopen it from HRMS")
+    grant = _read_doc_grants(request)
+    entry = next((g for g in (grant.get("g") or []) if g.get("n") == file_name), None)
+    if not entry:
+        raise denied
+    session = await db.auth_sessions.find_one({"session_id": grant.get("sid")}, {"_id": 0, "revoked_at": 1, "user_id": 1})
+    user = await db.users.find_one({"id": grant.get("uid")}, {"_id": 0, "role": 1, "employee_id": 1, "is_active": 1})
+    if not session or session.get("revoked_at") or not user or not user.get("is_active", True):
+        raise denied
+    privileged = user.get("role") in (UserRole.HR, UserRole.SYSTEM_ADMIN, UserRole.OFFICE_ADMIN)
+    if not (privileged or user.get("employee_id") == entry["eid"]):
+        raise denied
+    doc = await _find_view_doc(entry["eid"], entry["dt"], entry.get("src", "onboarding"), entry.get("did"))
+    if not doc or _doc_view_name(doc.get("file_name"), entry["dt"]) != file_name:
+        raise denied
+    return await _stream_doc_bytes(doc, entry["dt"])
 
 
 # ============== AUTH ROUTES ==============
