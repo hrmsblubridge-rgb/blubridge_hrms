@@ -3235,3 +3235,8 @@ RULE: never run payroll test files that seed employees without verified cleanup
 - 2026-11-24 Employee list: Actions column moved first; icons ⋮ → View → Edit (→ Reactivate for Inactive); menu align=start. iteration_112 pass.
 - 2026-12-12 Employee document upload limit raised to 40 MB (frontend + compress-upload cap). iteration_113 pass.
 - 2026-12-12 Login: password checked against all accounts sharing an email (2 live office_admin share one); login retries on network/5xx; upload keeps original filename, no 'compress' wording. iteration_114 pass.
+
+## 2026-12-12 Live login "Server is not reachable" investigation
+- Live backend (blubridge-hrms-backend.onrender.com) healthy: 40/40 login probes OK, other users logged in 15:50, navin.kumar logged in OK 15:53 (error at 15:52).
+- Root cause: browser -> *.onrender.com connection drop (likely ISP/DNS on Indian networks), not app code. Server PDF-compress theory disproved (uploads went direct to Cloudinary); change reverted.
+- Recommended fix (user action on Render/Cloudflare): add api.blubrg.com custom domain to backend, set REACT_APP_BACKEND_URL=https://api.blubrg.com, redeploy frontend.
