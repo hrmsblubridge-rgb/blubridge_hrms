@@ -3240,3 +3240,4 @@ RULE: never run payroll test files that seed employees without verified cleanup
 - Live backend (blubridge-hrms-backend.onrender.com) healthy: 40/40 login probes OK, other users logged in 15:50, navin.kumar logged in OK 15:53 (error at 15:52).
 - Root cause: browser -> *.onrender.com connection drop (likely ISP/DNS on Indian networks), not app code. Server PDF-compress theory disproved (uploads went direct to Cloudinary); change reverted.
 - Recommended fix (user action on Render/Cloudflare): add api.blubrg.com custom domain to backend, set REACT_APP_BACKEND_URL=https://api.blubrg.com, redeploy frontend.
+- 16:03 update: confirmed Render shared onrender.com Cloudflare returns 429/503 "Just a moment" managed challenge (cf-mitigated: challenge) to busy IPs; XHR sees no CORS -> "network error". Office NAT IP likely trips it. Fix = custom domain api.blubrg.com (user action). Do NOT burst-probe live backend (trips challenge on pod IP).
