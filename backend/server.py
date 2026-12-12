@@ -5205,6 +5205,10 @@ async def reset_password(payload: ResetPasswordRequest):
 
 # ============== EMPLOYEE MASTER ROUTES ==============
 
+_EMPLOYEE_SORT_FIELDS = {"custom_employee_id", "full_name", "official_email", "department", "team",
+                         "designation", "biometric_id", "employee_status", "inactive_type"}
+
+
 @api_router.get("/employees")
 async def get_employees(
     department: Optional[str] = None,
@@ -5220,6 +5224,8 @@ async def get_employees(
     include_deleted: bool = False,
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=500),
+    sort_by: Optional[str] = None,
+    sort_dir: str = Query("asc", regex="^(asc|desc)$"),
     current_user: dict = Depends(get_current_user)
 ):
     require_any_admin(current_user)
@@ -5264,10 +5270,20 @@ async def get_employees(
     # Run the count and the page-fetch concurrently — they hit the same query
     # but are two independent MongoDB round-trips. On Atlas this shaves the
     # per-request latency roughly in half.
-    total, employees = await asyncio.gather(
-        db.employees.count_documents(query),
-        db.employees.find(query, {"_id": 0}).skip(skip).limit(limit).sort("created_at", -1).to_list(limit),
-    )
+    if sort_by in _EMPLOYEE_SORT_FIELDS:
+        # Sort the whole matching set before paginating: natural/numeric-aware,
+        # case-insensitive, empty values last, stable tie-break on `id`.
+        pipeline = [
+            {"$match": query},
+            {"$addFields": {"_sort_empty": {"$cond": [{"$in": [{"$ifNull": [f"${sort_by}", ""]}, ["", "-"]]}, 1, 0]}}},
+            {"$sort": {"_sort_empty": 1, sort_by: 1 if sort_dir == "asc" else -1, "id": 1}},
+            {"$skip": skip}, {"$limit": limit},
+            {"$project": {"_id": 0, "_sort_empty": 0}},
+        ]
+        page_query = db.employees.aggregate(pipeline, collation={"locale": "en", "strength": 2, "numericOrdering": True}).to_list(limit)
+    else:
+        page_query = db.employees.find(query, {"_id": 0}).skip(skip).limit(limit).sort("created_at", -1).to_list(limit)
+    total, employees = await asyncio.gather(db.employees.count_documents(query), page_query)
 
     # Attach reporting manager name in a SINGLE round-trip.
     # (Before: N+1 find_one per employee — dominated the response time when

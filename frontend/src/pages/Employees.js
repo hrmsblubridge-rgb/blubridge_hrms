@@ -115,7 +115,10 @@ const Employees = () => {
   const [departments, setDepartments] = useState([]);
   const [designations, setDesignations] = useState([]);
   // Centralized client-side sort (works on the currently-paginated page set)
-  const { sortedRows: sortedEmployees, sortField: empSortField, sortDir: empSortDir, toggleSort: toggleEmpSort } = useTableSort(employees);
+  // Sort state only (indicator + asc→desc→none cycle); rows are sorted server-side across all pages.
+  const { sortField: empSortField, sortDir: empSortDir, toggleSort: toggleEmpSortState } = useTableSort(employees);
+  const sortedEmployees = employees;
+  const empFetchSeq = useRef(0);
 
   // Defensive fallbacks — used ONLY if the Settings master-data APIs are
   // unreachable. The dropdowns now always render the live Settings list
@@ -307,6 +310,7 @@ const Employees = () => {
       const searchActive = !!(filters.search && filters.search.trim());
       const params = {
         page: pagination.page, limit: pagination.limit,
+        ...(empSortField && { sort_by: empSortField, sort_dir: empSortDir }),
         ...(filters.search && { search: filters.search }),
         ...(filters.department !== 'All' && { department: filters.department }),
         ...(filters.team !== 'All' && { team: filters.team }),
@@ -324,7 +328,9 @@ const Employees = () => {
       // lists) is deferred so the table renders in ~0.9s instead of the ~2.4s
       // dominated by the /stats aggregate previously. Aux data updates the UI
       // in-place as it arrives without any user-visible re-load.
+      const seq = ++empFetchSeq.current;
       const employeesRes = await axios.get(`${API}/employees`, { headers: getAuthHeaders(), params });
+      if (seq !== empFetchSeq.current) return; // a newer sort/page request superseded this one
       setEmployees(employeesRes.data.employees);
       setPagination({ page: employeesRes.data.page, limit: employeesRes.data.limit, total: employeesRes.data.total, pages: employeesRes.data.pages });
       setLoading(false);
@@ -345,11 +351,16 @@ const Employees = () => {
       toast.error('Failed to load employee data');
       setLoading(false);
     }
-  }, [getAuthHeaders, pagination.page, pagination.limit, filters, inactiveTypeFilter]);
+  }, [getAuthHeaders, pagination.page, pagination.limit, filters, inactiveTypeFilter, empSortField, empSortDir]);
 
   useEffect(() => { fetchConfig(); }, [fetchConfig]);
   useEffect(() => { fetchSettingsShifts(); }, [fetchSettingsShifts]);
-  useEffect(() => { fetchData(); }, [pagination.page, pagination.limit, filters.department, filters.team, filters.designation, filters.status, filters.office_location, inactiveTypeFilter]);
+  useEffect(() => { fetchData(); }, [pagination.page, pagination.limit, filters.department, filters.team, filters.designation, filters.status, filters.office_location, inactiveTypeFilter, empSortField, empSortDir]);
+
+  const toggleEmpSort = (field) => {
+    toggleEmpSortState(field);
+    setPagination(prev => (prev.page === 1 ? prev : { ...prev, page: 1 }));
+  };
 
   const handleSearch = () => { setPagination(prev => ({ ...prev, page: 1 })); fetchData(); };
   const handleReset = () => {
