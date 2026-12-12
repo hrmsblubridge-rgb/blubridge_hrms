@@ -80,6 +80,20 @@ export async function fetchSignedDocumentUrl({
   }
 }
 
+// Pull the file through JS and expose it as a blob: URL on OUR origin, so the
+// browser never shows the backend host (onrender.com) in the address bar.
+async function _toBlobUrl(url) {
+  try {
+    const res = await axios.get(url, { responseType: 'blob' });
+    const blobUrl = URL.createObjectURL(res.data);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 10 * 60 * 1000);
+    return blobUrl;
+  } catch (err) {
+    toast.error('Failed to load document');
+    return null;
+  }
+}
+
 /**
  * Open a document in a new tab using a signed URL (View action).
  *
@@ -123,7 +137,8 @@ export async function viewSecureDocument({
     newTab.document.close();
   } catch (_) { /* best-effort */ }
 
-  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source, documentId });
+  const signedUrl = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source, documentId });
+  const url = signedUrl ? await _toBlobUrl(signedUrl) : null;
   if (!url) {
     // No silent fallback to the raw URL (guaranteed 401 for PDFs). Close
     // the placeholder tab; fetchSignedDocumentUrl already toasted the error.
@@ -152,7 +167,8 @@ export async function viewSecureDocument({
 export async function downloadSecureDocument({
   employeeId, documentType, fileName, source = 'onboarding', documentId,
 }) {
-  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'attachment', source, documentId });
+  const signedUrl = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'attachment', source, documentId });
+  const url = signedUrl ? await _toBlobUrl(signedUrl) : null;
   if (!url) {
     // Same as view: no broken fallback.
     return;
