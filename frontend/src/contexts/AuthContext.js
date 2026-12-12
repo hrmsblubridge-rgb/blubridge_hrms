@@ -240,7 +240,20 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (username, password) => {
     try {
-      const response = await axios.post(`${API}/auth/login`, { username, password });
+      // The live server can be briefly unreachable while it restarts/wakes up:
+      // retry only network/5xx gateway failures (never a wrong-password 401).
+      let response;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          response = await axios.post(`${API}/auth/login`, { username, password }, { timeout: 30000 });
+          break;
+        } catch (err) {
+          const st = err?.response?.status;
+          const transient = !err?.response || [502, 503, 504].includes(st);
+          if (!transient || attempt >= 3) throw err;
+          await new Promise((r) => setTimeout(r, 2500 * attempt));
+        }
+      }
       const { token: newToken, refresh_token: newRefresh, user: userData } = response.data;
       localStorage.setItem(TOKEN_KEY, newToken);
       if (newRefresh) localStorage.setItem(REFRESH_TOKEN_KEY, newRefresh);
@@ -252,7 +265,10 @@ export const AuthProvider = ({ children }) => {
     } catch (error) {
       return {
         success: false,
-        error: error.response?.data?.detail || 'Login failed'
+        error: error.response?.data?.detail
+          || (!error.response || [502, 503, 504].includes(error.response?.status)
+            ? 'Server is not reachable right now. Please check your internet and try again in a minute.'
+            : 'Login failed')
       };
     }
   };

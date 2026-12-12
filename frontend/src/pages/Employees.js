@@ -556,12 +556,9 @@ const Employees = () => {
         setUploadPhase('compressing');
         setUploadProgress(0);
         try {
-          const { file: compressed, compressed: didShrink, originalBytes, finalBytes, preset } =
+          const { file: compressed, compressed: didShrink } =
             await compressPdfIfNeeded(file, COMPRESS_TARGET, (pct) => setUploadProgress(pct));
           if (didShrink) {
-            const from = (originalBytes / 1024 / 1024).toFixed(1);
-            const to   = (finalBytes   / 1024 / 1024).toFixed(1);
-            toast.success(`Compressed PDF: ${from} MB → ${to} MB (${preset})`);
             uploadFile = compressed;
           }
         } catch (compErr) {
@@ -595,11 +592,8 @@ const Employees = () => {
             const finishResp = await axios.post(`${API}/documents/compress-upload/finish`, {
               upload_id: uploadId, file_name: uploadFile.name,
             }, { headers: getAuthHeaders(), timeout: 180000 });
-            const { secure_url, public_id, original_bytes, final_bytes } = finishResp.data;
+            const { secure_url, public_id } = finishResp.data;
             setUploadProgress(100);
-            toast.success(
-              `Compressed on server: ${(original_bytes / 1024 / 1024).toFixed(1)} MB → ${(final_bytes / 1024 / 1024).toFixed(1)} MB`
-            );
             await saveDocRef({
               file_url: secure_url,
               file_name: uploadFile.name,
@@ -612,7 +606,7 @@ const Employees = () => {
             return;
           } catch (srvErr) {
             const msg = srvErr?.response?.data?.detail || srvErr?.message || 'Server compression failed';
-            toast.error(`Could not compress the PDF: ${msg}`);
+            toast.error(`Could not upload the document: ${msg}`);
             return;
           }
         }
@@ -2372,7 +2366,7 @@ const Employees = () => {
                               <span className="text-sm font-medium text-blue-600">
                                 {uploadingDocument
                                   ? (uploadPhase === 'compressing'
-                                      ? `Compressing PDF… ${uploadProgress}%`
+                                      ? `Preparing… ${uploadProgress}%`
                                       : `Uploading… ${uploadProgress}%`)
                                   : 'Upload Document'}
                               </span>

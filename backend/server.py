@@ -4469,19 +4469,23 @@ async def login(request: LoginRequest, http_request: Request):
     if not raw_identifier:
         raise HTTPException(status_code=401, detail="Invalid credentials")
     safe_regex = re.escape(raw_identifier)
-    user = await db.users.find_one(
+    candidates = await db.users.find(
         {"$or": [
             {"username": {"$regex": f"^{safe_regex}$", "$options": "i"}},
             {"email": {"$regex": f"^{safe_regex}$", "$options": "i"}},
         ]},
         {"_id": 0},
-    )
+    ).to_list(20)
+    if not candidates:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    # Several accounts can share one email — use the one whose password matches
+    # (exact username match first) instead of an arbitrary first match.
+    candidates.sort(key=lambda u: (u.get("username") or "").lower() != raw_identifier.lower())
+    user = next((u for u in candidates if verify_password(request.password, u.get("password_hash") or "")), None)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not user.get("is_active", True):
         raise HTTPException(status_code=403, detail="Your account is deactivated. Contact admin.")
-    if not verify_password(request.password, user["password_hash"]):
-        raise HTTPException(status_code=401, detail="Invalid credentials")
     
     token, refresh_token = await create_auth_session(user, http_request)
     await log_audit(user["id"], "login", "auth")

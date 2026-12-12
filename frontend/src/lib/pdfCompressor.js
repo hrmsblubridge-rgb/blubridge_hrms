@@ -126,7 +126,7 @@ export async function compressPdfIfNeeded(file, targetBytes, onProgress) {
     return { file, compressed: false, originalBytes, finalBytes: originalBytes, preset: null };
   }
 
-  const outName = file.name.replace(/\.pdf$/i, '') + '_compressed.pdf';
+  const outName = file.name; // keep the user's original file name
   const outFile = new File([best.blob], outName, { type: 'application/pdf', lastModified: Date.now() });
   return {
     file: outFile,
