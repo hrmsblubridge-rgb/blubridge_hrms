@@ -3233,3 +3233,4 @@ RULE: never run payroll test files that seed employees without verified cleanup
 - Frontend: Employees.js Documents tab lists every doc with View/Download/Edit-Replace/Delete + permanent 'Upload Document'; EmployeeDocuments.js lists all with View/Download only.
 - Tested: iteration_111 (backend 10/10, frontend 9/9) + tests/test_offer_letter_multi_docs.py.
 - 2026-11-24 Employee list: Actions column moved first; icons ⋮ → View → Edit (→ Reactivate for Inactive); menu align=start. iteration_112 pass.
+- 2026-12-12 Employee document upload limit raised to 40 MB (frontend + compress-upload cap). iteration_113 pass.

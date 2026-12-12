@@ -1,0 +1,31 @@
+{
+  "summary": "Tested the change that raises the document upload limit to 40 MB (admin > Employees > TESTDOC Employee A > Documents), logged in as admin/pass123. All 4 requested checks passed. (1) The helper text reads 'Supported: PDF, DOC, DOCX · Max 40 MB'. (2) TESTDOC_big_32mb.pdf (32.7 MB, 18 pages of random-noise JPEGs) uploaded with no 'too large' error. The button showed 'Compressing PDF… x%', then 'Uploading… x%' with a progress bar. Toasts appeared: 'Compressed PDF: 32.7 MB → 7.0 MB (medium)' and 'Document uploaded successfully'. A new row appeared, saved as TESTDOC_big_32mb_compressed.pdf. View works: the secure stream returns 200 application/pdf inline. Download works: a valid 7.3 MB %PDF file. (3) A 43.6 MB PDF is rejected straight away with the toast 'File is too large (43.6 MB). Max 40 MB.' (I couldn't hit exactly 42 MB, but this is the same check.) (4) Delete showed the confirm dialog, then the toast 'Document deleted'. The row is gone, the API returns an empty documents list, and Cloudinary returns 404 for the public_id, so the file was removed from storage. I also called the server chunk endpoint /api/documents/compress-upload/chunk directly, without uploading anything to Cloudinary. It accepted chunks up to 39.0 MB and returned 413 'File exceeds 40 MB limit' once the total passed 40 MB. The temporary .part file was cleaned up: the finish call afterwards returned 404. The UI upload never used the server-side compression fallback, because the browser compressor got the file under 10 MB on its own.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/documents/secure-url?disposition=attachment", "issue": "Problem from before this change: the Cloudinary private_download_url sends Content-Disposition filename=\"blob.pdf\", so downloaded files are saved as blob.pdf instead of the document's name. The a.download attribute is ignored for cross-origin URLs. Possible fix: stream attachments through /api/documents/stream with the real filename."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Documents tab", "issues": ["Minor: a document compressed in the browser is saved as '<name>_compressed.pdf', not the name the user uploaded. Fine if intended."]}
+    ]
+  },
+  "test_report_links": ["/app/tests/gen_big_pdf.py", "/app/tests/check_compress_chunk_cap.py"],
+  "action_items": [
+    "Optional: make Download use the real filename instead of blob.pdf (problem from before this change, not part of this work)."
+  ],
+  "critical_code_review_comments": [
+    "Employees.js: MAX_BYTES = 40 MB, the toast and the helper text all agree. The server cap (40*1024*1024) matches the client.",
+    "Server-side fallback: the client reads the whole file with arrayBuffer() and base64-encodes it in 3 MB chunks. This is fine for 40 MB, but the full file is held in memory.",
+    "The chunk endpoint checks the cap only after writing the chunk to disk. Acceptable, because the file is removed when the cap is exceeded."
+  ],
+  "updated_files": ["/app/tests/gen_big_pdf.py", "/app/tests/check_compress_chunk_cap.py"],
+  "success_rate": {"backend": "100% (chunk cap check)", "frontend": "100% (4/4 requested checks)"},
+  "seed_data_creation": "None kept. 1 uploaded document (id 690766fe-...) was deleted through the UI and is confirmed gone from Cloudinary. Temporary PDFs in /tmp were removed.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Login admin/pass123 works on local test_database. Employee TESTDOC_emp_a: use /employees?search=TESTDOC, then [data-testid=view-TESTDOC_emp_a], then [data-testid=documents-tab]. The file input is #offer-letter-upload. Make big PDFs with: python3 /app/tests/gen_big_pdf.py <path> <MB>. The UI path with the server-side PyMuPDF fallback (/compress-upload/finish) was not covered, because the browser compressor did the job."
+}
