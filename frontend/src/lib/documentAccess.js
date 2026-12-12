@@ -72,24 +72,14 @@ export async function fetchSignedDocumentUrl({
       },
       headers: { Authorization: `Bearer ${token}` },
     });
-    return res.data?.url || null;
+    const url = res.data?.url || null;
+    // The backend builds stream links from its own host (e.g. onrender.com);
+    // always serve them from our configured API domain instead.
+    const m = url && url.match(/\/api\/documents\/stream\?.*$/);
+    return m ? `${process.env.REACT_APP_BACKEND_URL}${m[0]}` : url;
   } catch (err) {
     const detail = err?.response?.data?.detail || err?.message || 'Failed to load document';
     toast.error(detail);
-    return null;
-  }
-}
-
-// Pull the file through JS and expose it as a blob: URL on OUR origin, so the
-// browser never shows the backend host (onrender.com) in the address bar.
-async function _toBlobUrl(url) {
-  try {
-    const res = await axios.get(url, { responseType: 'blob' });
-    const blobUrl = URL.createObjectURL(res.data);
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 10 * 60 * 1000);
-    return blobUrl;
-  } catch (err) {
-    toast.error('Failed to load document');
     return null;
   }
 }
@@ -137,8 +127,7 @@ export async function viewSecureDocument({
     newTab.document.close();
   } catch (_) { /* best-effort */ }
 
-  const signedUrl = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source, documentId });
-  const url = signedUrl ? await _toBlobUrl(signedUrl) : null;
+  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'inline', source, documentId });
   if (!url) {
     // No silent fallback to the raw URL (guaranteed 401 for PDFs). Close
     // the placeholder tab; fetchSignedDocumentUrl already toasted the error.
@@ -167,8 +156,7 @@ export async function viewSecureDocument({
 export async function downloadSecureDocument({
   employeeId, documentType, fileName, source = 'onboarding', documentId,
 }) {
-  const signedUrl = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'attachment', source, documentId });
-  const url = signedUrl ? await _toBlobUrl(signedUrl) : null;
+  const url = await fetchSignedDocumentUrl({ employeeId, documentType, disposition: 'attachment', source, documentId });
   if (!url) {
     // Same as view: no broken fallback.
     return;
