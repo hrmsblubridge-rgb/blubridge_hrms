@@ -517,7 +517,7 @@ const Employees = () => {
     }
   };
   
-  // Upload offer letter — supports files up to 25 MB via Cloudinary's
+  // Upload offer letter — supports files up to 40 MB via Cloudinary's
   // chunked-upload protocol (single POST works up to ~10 MB on the free plan,
   // which is why replaces of larger PDFs used to fail with "File size too
   // large"). Chunked path is used for anything ≥ 5 MB.
@@ -531,9 +531,9 @@ const Employees = () => {
 
     // Client-side guards — surface errors immediately instead of letting the
     // browser hang on a doomed Cloudinary upload.
-    const MAX_BYTES = 25 * 1024 * 1024; // 25 MB
+    const MAX_BYTES = 40 * 1024 * 1024; // 40 MB
     if (file.size > MAX_BYTES) {
-      toast.error(`File is too large (${(file.size / 1024 / 1024).toFixed(1)} MB). Max 25 MB.`);
+      toast.error(`File is too large (${(file.size / 1024 / 1024).toFixed(1)} MB). Max 40 MB.`);
       return;
     }
     const okExt = /\.(pdf|doc|docx)$/i.test(file.name || '');
@@ -2392,7 +2392,7 @@ const Employees = () => {
                                 />
                               </div>
                             )}
-                            <p className="text-xs text-slate-400 text-center mt-2">Supported: PDF, DOC, DOCX · Max 25 MB</p>
+                            <p className="text-xs text-slate-400 text-center mt-2">Supported: PDF, DOC, DOCX · Max 40 MB</p>
                           </div>
                         )}
                       </div>

@@ -4068,9 +4068,9 @@ async def pdf_compress_upload_chunk(
     with open(path, "ab") as f:
         f.write(chunk)
     size = os.path.getsize(path)
-    if size > 30 * 1024 * 1024:
+    if size > 40 * 1024 * 1024:
         os.remove(path)
-        raise HTTPException(status_code=413, detail="File exceeds 30 MB limit")
+        raise HTTPException(status_code=413, detail="File exceeds 40 MB limit")
     return {"received": len(chunk), "total_bytes": size}
 
 
