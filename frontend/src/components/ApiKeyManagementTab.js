@@ -36,10 +36,26 @@ const statusTone = {
 
 const copy = async (text, what) => {
   try {
-    await navigator.clipboard.writeText(text);
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      throw new Error('clipboard unavailable');
+    }
     toast.success(`${what} copied`);
   } catch {
-    toast.error('Copy failed — select and copy manually');
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      toast.success(`${what} copied`);
+    } catch {
+      toast.error('Copy failed — select and copy manually');
+    }
   }
 };
 
@@ -128,14 +144,14 @@ const DocBlock = ({ docs }) => {
 
       <div>
         <h4 className="text-sm font-semibold text-slate-800 mb-2">JSON Request Example</h4>
-        <pre className="text-xs bg-slate-900 text-slate-100 rounded-xl p-4 overflow-auto" data-testid="doc-request-json">{reqJson}</pre>
+        <pre className="text-xs bg-slate-900 text-slate-100 rounded-xl p-4 overflow-auto whitespace-pre-wrap break-all" data-testid="doc-request-json">{reqJson}</pre>
       </div>
 
       {docs.additional_actions?.reissue_credentials && (
         <div>
           <h4 className="text-sm font-semibold text-slate-800 mb-2">Credential Reissue (existing active employee)</h4>
           <p className="text-xs text-slate-600 mb-2">{docs.additional_actions.reissue_credentials.description}</p>
-          <pre className="text-xs bg-slate-900 text-slate-100 rounded-xl p-4 overflow-auto" data-testid="doc-reissue-json">
+          <pre className="text-xs bg-slate-900 text-slate-100 rounded-xl p-4 overflow-auto whitespace-pre-wrap break-all" data-testid="doc-reissue-json">
             {JSON.stringify(docs.additional_actions.reissue_credentials.request_example, null, 2)}
           </pre>
         </div>
@@ -144,25 +160,25 @@ const DocBlock = ({ docs }) => {
       <div className="grid md:grid-cols-2 gap-4">
         <div>
           <h4 className="text-sm font-semibold text-slate-800 mb-2">Success Response</h4>
-          <pre className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 overflow-auto" data-testid="doc-success-json">
+          <pre className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 overflow-auto whitespace-pre-wrap break-all" data-testid="doc-success-json">
             {JSON.stringify(docs.success_response_example, null, 2)}
           </pre>
         </div>
         <div>
           <h4 className="text-sm font-semibold text-slate-800 mb-2">Validation Error (422)</h4>
-          <pre className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 overflow-auto" data-testid="doc-validation-json">
+          <pre className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 overflow-auto whitespace-pre-wrap break-all" data-testid="doc-validation-json">
             {JSON.stringify(docs.validation_error_example, null, 2)}
           </pre>
         </div>
         <div>
           <h4 className="text-sm font-semibold text-slate-800 mb-2">Authentication Error (401)</h4>
-          <pre className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 overflow-auto">
+          <pre className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 overflow-auto whitespace-pre-wrap break-all">
             {JSON.stringify(docs.authentication_error_example, null, 2)}
           </pre>
         </div>
         <div>
           <h4 className="text-sm font-semibold text-slate-800 mb-2">Permission Error (403)</h4>
-          <pre className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 overflow-auto">
+          <pre className="text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 overflow-auto whitespace-pre-wrap break-all">
             {JSON.stringify(docs.permission_error_example, null, 2)}
           </pre>
         </div>

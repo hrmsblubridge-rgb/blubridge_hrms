@@ -1,0 +1,39 @@
+{
+  "summary": "Tested the Settings -> API Key Management feature end to end on the isolated DB hrms_apikey_test, as admin/HrAdmin@2109. Backend spot-check: 9 of 9 pytest tests pass (key create/list masking/invalid op 400/edit cannot change operation/unauth/docs download with no secret, automation create returning username+temporary_password+password_change_required+credential_delivery, 403 OPERATION_NOT_PERMITTED both ways, deactivate -> Inactive with record kept, usage history without secrets, disable->401, reactivate, rotate (old secret dead), revoke->401, rotate-after-revoke 400). Frontend: every requested flow passes. The tab and table load. The create dialog checks for a missing name. The DEACTIVATE key dialog shows employee_id/action/inactive_type/relieving_date and none of the create schema. The CREATE key dialog shows all 8 employee.* fields, the reissue_credentials example, the success/422/401/403 examples and the real API URL. Copy API Key and Copy JSON put the right content on the clipboard. Download API Documentation works from the success dialog, the detail dialog and the row (hrms-employee-<op>-api.json, no secret in the file). The detail dialog shows the API URL and docs with only the masked key. Edit changes name and description, and the operation stays fixed and is not editable. Lifecycle badges go Disabled -> Active -> rotate (new secret dialog with docs) -> Revoked (rotate/revoke buttons hidden) -> archive removes the row. The usage dialog has all 9 columns, shows the 200/403/422 rows with failure reasons, and contains no secret. Regression: the Employees list loads, sorting by Name sends server-side sort_by/sort_dir, the manual Add Employee form created TM37555, the manual deactivate modal deactivated it (Total count unchanged, so the record is kept), and all 10 Settings tabs load with no API 4xx/5xx.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET/PUT /api/settings/api-keys/{id}, POST .../rotate, GET .../documentation", "issue": "Archived keys can still be read, edited, rotated (returns a new secret that can never authenticate because archived=true) and have docs downloaded. Return 404 or 400 for archived keys."},
+      {"endpoint": "PUT /api/settings/api-keys/{id} and lifecycle endpoints", "issue": "The response calls _public_key(doc) without a base, so key.api_url is a relative path here but an absolute URL in list/get/create. The UI does not use it, but the API is inconsistent."},
+      {"endpoint": "automation rate limiter", "issue": "_rate_state is in-memory per process, so the 120/min limit is per worker and resets on restart."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "ApiKeyManagementTab copy()", "issue": "navigator.clipboard.writeText has no fallback. If clipboard permission is denied or the context is not secure, the user only gets the 'Copy failed' toast. It works when permission is granted.", "selector": "[data-testid='copy-api-key-btn']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "API Key created/detail dialog", "issues": ["Long lines in the response example <pre> blocks (two-column grid) are cut off and need horizontal scrolling inside a narrow box. Use whitespace-pre-wrap or a single column."]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/test_api_key_management.py", "/app/test_reports/pytest/pytest_apikey.xml"],
+  "action_items": [
+    "Optional: block read/edit/rotate/docs on archived API keys (404).",
+    "Optional: pass base URL to _public_key in update/lifecycle responses.",
+    "Optional: add a clipboard fallback (textarea + execCommand) for Copy buttons.",
+    "Optional: wrap long JSON in the response example blocks."
+  ],
+  "critical_code_review_comments": [
+    "automation_api.py is 1332 lines; consider splitting admin key routes, docs builder and automation handlers into separate modules.",
+    "Rate limiter is in-memory; move it to Mongo/Redis if the backend runs more than one worker.",
+    "Revoked keys still show the Edit button and PUT is allowed. That is acceptable (metadata only) but worth confirming it is intended."
+  ],
+  "updated_files": ["/app/backend/tests/test_api_key_management.py"],
+  "success_rate": {"backend": "100% (9/9)", "frontend": "100% of requested flows"},
+  "seed_data_creation": "In isolated DB hrms_apikey_test: API test employee BBT<tag> (created via automation API then deactivated, still Inactive) and manual UI employee TM37555 (created via Add Employee then deactivated). All TEST_ API keys I created were archived. No seeded employee was modified (BB901 already-inactive deactivate call made no change).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend points at the isolated local Mongo DB hrms_apikey_test. Regression file: /app/backend/tests/test_api_key_management.py (needs REACT_APP_BACKEND_URL; run with -p no:xdist). The 'workforce' office_admin account does not exist in this DB (login 401), so the Settings tab was not checked for non-admin roles in the UI. Sorting across pages could not be shown with only 3-4 employees, but the UI sends server-side sort_by/sort_dir.",
+  "test_credentials": "admin/HrAdmin@2109 (hr) and sysadmin/pass123 work; workforce/Pass@123# is not present in hrms_apikey_test."
+}

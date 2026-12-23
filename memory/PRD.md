@@ -15,6 +15,48 @@
 
 
 
+## 🆕 2026-12-23 — Settings → API Key Management + two employee automation APIs (additive)
+New feature only; no existing HRMS design, module, permission or record changed. Verified on an
+ISOLATED local DB (`hrms_apikey_test`, dropped afterwards) — Atlas config restored, live data untouched
+(175 employees, 0 api_keys written on live).
+
+**Backend** `/app/backend/automation_api.py` (imported in `server.py` just before `app.include_router`):
+- Admin routes (role `hr`/`system_admin`): `GET/POST /api/settings/api-keys`, `GET/PUT /api/settings/api-keys/{id}`,
+  `POST .../disable|reactivate|rotate|revoke`, `DELETE .../{id}` (archive), `GET .../usage`,
+  `GET .../documentation[?download=true]` (OpenAPI 3.0 JSON, no secrets, `no-store`).
+- Automation routes (API-key auth, `Authorization: Bearer bbk_<key_id>.<secret>`):
+  `POST /api/automation/employees/create` (also `action: reissue_credentials`) and
+  `POST /api/automation/employees/deactivate`.
+- Keys are operation-scoped and IMMUTABLE (`employee.create` XOR `employee.deactivate`); secret generated with
+  `secrets.token_urlsafe(32)`, stored only as a salted SHA-256 verifier, compared with `hmac.compare_digest`,
+  shown once at create/rotate. Statuses: Active / Disabled / Expired / Revoked (+ archived).
+- Reuses `server.create_employee` and `server.deactivate_employee` unchanged (same validation, audit,
+  onboarding records, team counts, credential email, login revocation).
+- Email-case handling: new email → create; active duplicate → 409 (explicit `reissue_credentials` instead);
+  inactive/relieved → 409 (no reactivation, no password reset); email/ID mismatch → 409 + Main-Admin alert.
+- Idempotency via `request_id` (`automation_idempotency`, unique on key_id+request_id): same payload replays the
+  stored NON-SECRET result (no second employee, no new password); different payload → 409; in-flight → 409.
+- Deduplicated Main-Admin notifications (`automation_notifications` fingerprint) through existing `notify_roles`.
+- Usage history in `api_key_usage` (never stores secrets/passwords). Rate limits: 120 req/min per key,
+  10 credential reissues/hour (in-memory, per worker).
+- API URL shown to Admin is derived from `BACKEND_PUBLIC_URL` or the request's forwarded host — never hard-coded.
+- New collections only: `api_keys`, `api_key_usage`, `automation_idempotency`, `automation_notifications`.
+
+**Frontend** `/app/frontend/src/components/ApiKeyManagementTab.js` + one new tab in `pages/Settings.js`
+(`tab-api-keys`): keys table, create dialog (name/description/operation/expiry), one-time secret screen with
+Copy API Key / Copy API URL / Copy JSON / Download documentation, per-operation generated documentation
+(required+optional fields, JSON request, success/422/401/403 examples, idempotency, status codes), detail dialog
+(docs stay available after the secret is hidden), edit metadata, lifecycle actions and usage-history dialog.
+
+**Testing**: curl matrix (30+ cases: operation isolation, invalid/disabled/expired/revoked key, validation,
+department/team mismatch, duplicates, identity conflicts, reissue cases, idempotency, deactivation + history
+preservation, rate limiting, doc download) + testing agent iteration_115 (backend 9/9, 100% of frontend flows,
+regression on Employees list/sorting, manual create & deactivate, all Settings tabs). Minor items reported by the
+agent were fixed (404 on archived keys, absolute api_url in lifecycle responses, clipboard fallback, JSON wrapping).
+NOTE: in preview, `credential_delivery` reports `failed` because the Resend sender domain is not verified for that
+environment — the delivery path itself (attempt, retry, status, admin notification) is exercised.
+
+
 ## 🆕 2026-09-24 — IT Module: Conditional Accessories per Asset Type (Charger/SIM/Bag/Mouse…)
 Additive; no existing feature changed. Verified via curl (config, required-validation, create+serial, edit+history, backward-compat) and screenshot (dynamic UI + conditional serial/note).
 - **Backend** (`it_asset/router.py`): new collection `it_accessory_config` (per-category accessory list, seeded on first read from `ACCESSORY_DEFAULTS`: Mobile Phone→Charger*,SIM,USB Cable,Earphones,Case; Laptop→Charger*,Laptop Bag,Mouse,Keyboard,Docking Station; Desktop→Keyboard,Mouse,Monitor,UPS; Server→Rack Rails,Power Cable; *=required, matched by category keyword). New `GET /api/it/accessory-config?category=`. `POST /it/assets` and `PUT /it/assets/{id}` now accept `accessories: [{key,given,serial,note}]`, normalized+validated against config (required accessory must be Given → 400 else), stored on the asset; edit writes an "Accessories updated: …" history note. Backward-compatible: if payload omits `accessories`, none are required/stored.

@@ -731,7 +731,7 @@ async def create_api_key(data: ApiKeyCreate, request: Request,
 async def get_api_key(key_pk: str, request: Request,
                       current_user: dict = Depends(get_current_user)):
     _require_admin(current_user)
-    doc = await db.api_keys.find_one({"id": key_pk}, {"_id": 0})
+    doc = await db.api_keys.find_one({"id": key_pk, "archived": {"$ne": True}}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="API key not found")
     base = _base_url(request)
@@ -740,10 +740,10 @@ async def get_api_key(key_pk: str, request: Request,
 
 
 @api_router.put("/settings/api-keys/{key_pk}")
-async def update_api_key(key_pk: str, data: ApiKeyUpdate,
+async def update_api_key(key_pk: str, data: ApiKeyUpdate, request: Request,
                          current_user: dict = Depends(get_current_user)):
     _require_admin(current_user)
-    doc = await db.api_keys.find_one({"id": key_pk}, {"_id": 0})
+    doc = await db.api_keys.find_one({"id": key_pk, "archived": {"$ne": True}}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="API key not found")
     update = {"updated_at": _now_iso()}
@@ -760,11 +760,11 @@ async def update_api_key(key_pk: str, data: ApiKeyUpdate,
     })
     await log_audit(current_user["id"], "update", "api_key", key_pk, "Updated API key metadata")
     doc.update(update)
-    return {"key": _public_key(doc)}
+    return {"key": _public_key(doc, _base_url(request))}
 
 
-async def _lifecycle(key_pk: str, action: str, current_user: dict):
-    doc = await db.api_keys.find_one({"id": key_pk}, {"_id": 0})
+async def _lifecycle(key_pk: str, action: str, current_user: dict, base: str = ""):
+    doc = await db.api_keys.find_one({"id": key_pk, "archived": {"$ne": True}}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="API key not found")
     status = _effective_status(doc)
@@ -809,44 +809,49 @@ async def _lifecycle(key_pk: str, action: str, current_user: dict):
     await log_audit(current_user["id"], action, "api_key", key_pk,
                     f"API key '{doc.get('name')}' {action}")
     doc.update(update)
-    return {"key": _public_key(doc), **extra}
+    return {"key": _public_key(doc, base), **extra}
 
 
 @api_router.post("/settings/api-keys/{key_pk}/disable")
-async def disable_api_key(key_pk: str, current_user: dict = Depends(get_current_user)):
+async def disable_api_key(key_pk: str, request: Request,
+                         current_user: dict = Depends(get_current_user)):
     _require_admin(current_user)
-    return await _lifecycle(key_pk, "disable", current_user)
+    return await _lifecycle(key_pk, "disable", current_user, _base_url(request))
 
 
 @api_router.post("/settings/api-keys/{key_pk}/reactivate")
-async def reactivate_api_key(key_pk: str, current_user: dict = Depends(get_current_user)):
+async def reactivate_api_key(key_pk: str, request: Request,
+                         current_user: dict = Depends(get_current_user)):
     _require_admin(current_user)
-    return await _lifecycle(key_pk, "reactivate", current_user)
+    return await _lifecycle(key_pk, "reactivate", current_user, _base_url(request))
 
 
 @api_router.post("/settings/api-keys/{key_pk}/rotate")
-async def rotate_api_key(key_pk: str, current_user: dict = Depends(get_current_user)):
+async def rotate_api_key(key_pk: str, request: Request,
+                         current_user: dict = Depends(get_current_user)):
     _require_admin(current_user)
-    return await _lifecycle(key_pk, "rotate", current_user)
+    return await _lifecycle(key_pk, "rotate", current_user, _base_url(request))
 
 
 @api_router.post("/settings/api-keys/{key_pk}/revoke")
-async def revoke_api_key(key_pk: str, current_user: dict = Depends(get_current_user)):
+async def revoke_api_key(key_pk: str, request: Request,
+                         current_user: dict = Depends(get_current_user)):
     _require_admin(current_user)
-    return await _lifecycle(key_pk, "revoke", current_user)
+    return await _lifecycle(key_pk, "revoke", current_user, _base_url(request))
 
 
 @api_router.delete("/settings/api-keys/{key_pk}")
-async def archive_api_key(key_pk: str, current_user: dict = Depends(get_current_user)):
+async def archive_api_key(key_pk: str, request: Request,
+                          current_user: dict = Depends(get_current_user)):
     _require_admin(current_user)
-    return await _lifecycle(key_pk, "archive", current_user)
+    return await _lifecycle(key_pk, "archive", current_user, _base_url(request))
 
 
 @api_router.get("/settings/api-keys/{key_pk}/usage")
 async def api_key_usage(key_pk: str, limit: int = 100,
                         current_user: dict = Depends(get_current_user)):
     _require_admin(current_user)
-    doc = await db.api_keys.find_one({"id": key_pk}, {"_id": 0})
+    doc = await db.api_keys.find_one({"id": key_pk, "archived": {"$ne": True}}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="API key not found")
     rows = await db.api_key_usage.find({"api_key_id": key_pk}, {"_id": 0}) \
@@ -859,7 +864,7 @@ async def api_key_usage(key_pk: str, limit: int = 100,
 async def api_key_documentation(key_pk: str, request: Request, download: bool = False,
                                 current_user: dict = Depends(get_current_user)):
     _require_admin(current_user)
-    doc = await db.api_keys.find_one({"id": key_pk}, {"_id": 0})
+    doc = await db.api_keys.find_one({"id": key_pk, "archived": {"$ne": True}}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="API key not found")
     spec = build_openapi(doc, _base_url(request))
