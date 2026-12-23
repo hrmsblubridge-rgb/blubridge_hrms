@@ -19,8 +19,8 @@ API = f"{BASE_URL}/api"
 PILOT_EMAIL = "rishi.nayak@blubridge.com"
 RISHI_EMP_ID = "2ce742cb-f44b-4224-b19b-4dd44ca6ae51"
 
-MONGO_URL = "mongodb+srv://hrmsblubridge_db_user:GlmUx3Zxg20E794X@cluster0.jcz3bbd.mongodb.net/hrms_blubridge?appName=Cluster0"
-DB_NAME = "hrms_blubridge"
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
 DOC_TYPES = ["aadhaar_card", "pan_card", "education", "photo"]
 
 
