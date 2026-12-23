@@ -117,3 +117,10 @@ Login endpoint: POST /api/auth/login with JSON {"username": "...", "password": "
 - `test_pl_fulltime0` / `Test@123` — Full-time, confirmed, balance 0
 - `test_pl_halfbal` / `Test@123` — Full-time, confirmed, balance 0.5
 - `test_pl_intern` / `Test@123` — Intern, not eligible
+
+## 2026-12-23 — API Key Management testing (ISOLATED LOCAL DB `hrms_apikey_test`)
+While this feature was being tested the preview backend pointed at LOCAL mongo
+(`mongodb://localhost:27017`, DB `hrms_apikey_test`). Seeded accounts in that DB:
+- `admin` / `HrAdmin@2109` (hr)
+- `sysadmin` / `pass123` (system_admin)
+Seed script: `/app/backend/tests/seed_apikey_test.py`. Atlas config restored after testing.

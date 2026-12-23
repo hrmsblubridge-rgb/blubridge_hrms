@@ -20939,6 +20939,12 @@ try:
 except Exception as _e:
     print(f"Module visibility load failed: {_e}")
 
+# Settings → API Key Management + the two employee automation endpoints
+try:
+    import automation_api  # noqa: F401
+except Exception as _e:
+    print(f"Automation API module load failed: {_e}")
+
 app.include_router(api_router)
 
 # ---------------------------------------------------------------------------

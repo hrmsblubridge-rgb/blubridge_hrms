@@ -24,6 +24,7 @@ import {
   ArrowUpDown,
   CheckSquare,
   X,
+  KeyRound,
 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -64,6 +65,7 @@ import {
   DialogTitle,
 } from '../components/ui/dialog';
 import { RadioGroup, RadioGroupItem } from '../components/ui/radio-group';
+import { ApiKeyManagementTab } from '../components/ApiKeyManagementTab';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -119,6 +121,9 @@ const Settings = () => {
           <TabsTrigger value="payslip-security" data-testid="tab-payslip-security" className="gap-2">
             <Shield className="w-4 h-4" /> Payslip Security
           </TabsTrigger>
+          <TabsTrigger value="api-keys" data-testid="tab-api-keys" className="gap-2">
+            <KeyRound className="w-4 h-4" /> API Key Management
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="departments" className="mt-5">
@@ -147,6 +152,9 @@ const Settings = () => {
         </TabsContent>
         <TabsContent value="payslip-security" className="mt-5">
           <PayslipSecurityTab authHeaders={authHeaders} />
+        </TabsContent>
+        <TabsContent value="api-keys" className="mt-5">
+          <ApiKeyManagementTab authHeaders={authHeaders} />
         </TabsContent>
       </Tabs>
     </div>
