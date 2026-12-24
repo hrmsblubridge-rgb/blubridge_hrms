@@ -15,6 +15,68 @@
 
 
 
+## 🆕 2026-12-24 — Star Reward V2 (Phase 1: version framework, scoring, variable pay, gross salary)
+Additive only. V1 (BRSF) stays byte-for-byte in charge of reward months up to 2026-09; V2 applies from
+2026-10. V2 is a DERIVED layer over the existing V1 criteria engine — no stored star line, override,
+deletion, manual entry, audit row or finalized month is rewritten, and no historical production rewrite
+was run. Live data verified untouched afterwards (175 employees, 2,278 star lines, 0 Ownership rows,
+0 salary rows written).
+
+**New backend files**
+- `brsf_v2.py` — version resolution by reward month, W derivation from the existing V1 week buckets,
+  integer-only normalization (FLOOR per criterion, never twice), research tiers (11h/10h30/10h → 3/2/1,
+  <9h30 shortfall), N→payable research conversion, rating/level/k table, exact `cap*k/11` money with
+  two-decimal rounding, 70/30 split with paise reconciled, proration, recognition and team averages.
+- `brsf_salary.py` — Employee Gross Salary: effective-dated `brsf_employee_salaries`
+  (unique employee+effective month), applicable-salary resolution (latest ≤ reward month, future salary
+  never applied backwards), manual add/edit, history, filtered XLSX export of ALL matching employees,
+  Excel bulk-update with a read-only preview (new/changed/unchanged/invalid, duplicates, unknown IDs,
+  locked months) and explicit commit (replay-safe). Nothing is synced to Employee Master/Payroll/Payslip.
+- `brsf_v2_api.py` — Variable Pay list/detail/XLSX (46 columns) + read-only historical preview.
+  Derives L, P, R, E, Innovation, Ownership, attendance and every deduction from the stored V1 lines
+  (overrides honoured), applies the V2 trigger for N03 (emergency cases + counted late dates > 2),
+  suppresses the research shortfall for weeks with no valid record (flag, never a penalty), blocks
+  monetary approval on "Pending Salary Configuration" while still calculating stars/recognition.
+  Reads never create or modify star data.
+
+**Edited (surgical)**: `brsf_stars.py` — new `P07 Ownership` (manual monthly 0..4) exposed ONLY in V2
+months via `criteria_for_month()`; `brsf_validation.py` — version-aware allowed values (V2: attendance
+{0,6}, learning week {0,4}, performance week {0,3}, innovation {0,10}, weekly research {0,1,2,3},
+payable research 0..10, payable extra effort 0..5, ownership 0..4) with V1 tables unchanged;
+`module_visibility.py` — new `star_reward` module, employee access DISABLED by default + API guard on
+`/api/employee/star-rewards`; `server.py` — module registration and salary indexes.
+
+**Frontend**: two new tabs inside the existing Star Reward page only — `Employee Gross Salary`
+(`components/GrossSalaryTab.js`) and `Variable Pay` (`components/VariablePayTab.js`), reusing the
+existing table/modal/filter/pagination styling, backend-side global sorting with page reset, details
+modal, historical-preview modal. No existing tab, column, action or style was changed.
+
+**Verified** (`tests/test_brsf_v2_math.py`, 40+ assertions, ALL PASS): every required lookup table
+(W=4/W=5 learning, performance, normalized + payable research, N conversion), research tier boundaries
+09:29→11:00, W=4 L=3/P=2/R=8 → 15/7/8, the W=4 perfect month (R=12,N=15,res=10,groups 18+49,S=67,
+25/23 recognition, ₹13,200 split 9,240+3,960), the E=0..5 sweep (65,66,67,68,69,70 → 12,000/12,000/
+13,200×4), override-with-E<2 capped at 12,000, W=5 11h (S=67, 31/26, ₹11,000) and 10.5h (S=65, 26/26,
+₹8,181.82), every rating boundary and all three payout ladders, caps 45,678→9,135 and 100,000→20,000,
+LOP never reducing the basis, 15/30-day proration → 6,600, leap-February proration, negative scores,
+and the team average 17.60 example.
+**Verified by API on an isolated DB** (`tests/seed_starv2_test.py` + `tests/run_starv2_api_tests.sh`,
+dropped afterwards): V1 months rejected for V2 pay, salary list/sort/pagination/filters, effective-date
+resolution (Dec salary not applied to Nov), invalid inputs rejected (not clamped), history, both XLSX
+exports, Excel preview counts/duplicates/unknown IDs and replay-safe commit, read-only historical
+preview, V2 override validation in the API (ownership 0/4 ok, 5/2.5/-1 rejected; payable research 10 ok,
+11 rejected; weekly research 3 ok, 4 rejected), anonymous access 403, Star Reward employee module OFF
+by default. One browser pass confirmed both tabs render in the existing design.
+
+**NOT implemented yet (phase 2, not claimed as done)**: recognition award catalogue + admin approval
+workflow (Research Commitment, Learning Champion, Recovery, Team Excellence, Research Cohesion, Research
+Exposure, Collaboration, Research Publish), Unsafe-Flag escalation alerts (2-in-2 / 3-in-quarter /
+4-in-4), the V2-specific leave-timing automation (09:00 sick/emergency notice, second-half waiver,
+doctor's note, 24h proof, verified No Show at 11:00 — V1 rules and manual N07/N08 still apply), the
+employee-facing V2 view, and a V2-aware recalculation pass inside the V1 engine (the V2 N03 trigger is
+applied in the V2 layer only). Historical production rewrite: deliberately NOT performed — the preview
+endpoint is read-only and 23 of 32 BRSF-scope employees have stored Oct-2026 lines (Oct 2026 is open).
+
+
 ## 🆕 2026-12-24 — Mandatory ONE-TIME policy acknowledgement enforcement (turned ON in preview)
 The enforcement layer already existed (`backend/policy_compliance.py`, `components/PolicyGate.js`) but was
 disabled. This change makes it satisfy the one-time rule and switches it on for the PREVIEW environment only.

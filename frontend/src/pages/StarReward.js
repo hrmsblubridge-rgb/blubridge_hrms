@@ -3,7 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import axios from 'axios';
 import { toast } from 'sonner';
 import EmployeeAvatar from '../components/EmployeeAvatar';
-import { Download, Plus, Eye, ArrowLeft, Star, Users, Award, TrendingUp, Trophy, Sparkles, AlertTriangle, Zap, Loader2, CheckCircle2, Pencil, CalendarClock } from 'lucide-react';
+import { Download, Plus, Eye, ArrowLeft, Star, Users, Award, TrendingUp, Trophy, Sparkles, AlertTriangle, Zap, Loader2, CheckCircle2, Pencil, CalendarClock, IndianRupee, Wallet } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { DatePicker } from '../components/ui/date-picker';
@@ -14,6 +14,8 @@ import { Label } from '../components/ui/label';
 import { Textarea } from '../components/ui/textarea';
 import { MonthPicker } from '../components/ui/month-picker';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { GrossSalaryTab } from '../components/GrossSalaryTab';
+import { VariablePayTab } from '../components/VariablePayTab';
 import { PageSizeSelector } from '../components/PageSizeSelector';
 import BrsfFramework from '../components/brsf/BrsfFramework';
 import BrsfOverallStar from '../components/brsf/BrsfOverallStar';
@@ -658,10 +660,24 @@ const StarReward = () => {
             <TabsTrigger value="overall" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-6" data-testid="tab-overall-star">
               <Sparkles className="w-4 h-4 mr-2" /> Overall Star
             </TabsTrigger>
+            <TabsTrigger value="gross-salary" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-6" data-testid="tab-gross-salary">
+              <IndianRupee className="w-4 h-4 mr-2" /> Employee Gross Salary
+            </TabsTrigger>
+            <TabsTrigger value="variable-pay" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-6" data-testid="tab-variable-pay">
+              <Wallet className="w-4 h-4 mr-2" /> Variable Pay
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="employees" className="mt-4">
             <BrsfFramework />
+          </TabsContent>
+
+          <TabsContent value="gross-salary" className="mt-4">
+            <GrossSalaryTab month={filters.month} authHeaders={getAuthHeaders()} />
+          </TabsContent>
+
+          <TabsContent value="variable-pay" className="mt-4">
+            <VariablePayTab month={filters.month} authHeaders={getAuthHeaders()} />
           </TabsContent>
 
           <TabsContent value="teams" className="mt-4">

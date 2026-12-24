@@ -20918,6 +20918,8 @@ try:
     import brsf_stars  # noqa: F401
     import brsf_excel  # noqa: F401
     import brsf_overall  # noqa: F401
+    import brsf_salary  # noqa: F401   (Star Reward V2 — Employee Gross Salary)
+    import brsf_v2_api  # noqa: F401   (Star Reward V2 — Variable Pay)
 except Exception as _e:
     print(f"BRSF star module load failed: {_e}")
 
@@ -21293,6 +21295,8 @@ async def ensure_indexes():
     try:
         from brsf_stars import ensure_brsf_indexes
         await ensure_brsf_indexes()
+        from brsf_salary import ensure_salary_indexes
+        await ensure_salary_indexes()
     except Exception as e:
         print(f"BRSF index setup failed: {e}")
 

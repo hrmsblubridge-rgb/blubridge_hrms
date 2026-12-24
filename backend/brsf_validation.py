@@ -9,11 +9,15 @@ import math
 
 from fastapi import HTTPException
 
+from brsf_v2 import version_for_month
+
 # code -> (child/entry allowed values, monthly-mode range, parent range mode)
 FIXED_INSTANCE_STAR = {"N07": -3, "N08": -4}
 
 # Criteria whose monthly parent value is a single all-or-nothing penalty.
 MONTHLY_FIXED = {"N03": (0, -3), "N06": (0, -3), "N09": (0, -1)}
+# Ownership (V2 only) — monthly manual 0..4
+STATIC_PARENT_RANGE_P07 = (0, 4)
 
 # Static parent ranges (min, max) for criteria that are not instance driven.
 STATIC_PARENT_RANGE = {
@@ -50,7 +54,50 @@ MESSAGES = {
     "N09": "Monthly Late Arrivals can only be 0 or -1 for the selected month.",
     "N07": "No Show / Unreachable carries a fixed -3 stars per incident.",
     "N08": "Unsafe Conduct carries a fixed -4 stars per incident.",
+    "P07": "Ownership stars must be between 0 and +4 per month.",
 }
+
+
+# --- Star Reward V2 weights (reward months from 2026-10). V1 tables are untouched.
+V2_STATIC_PARENT_RANGE = {
+    "P01": (0, 6), "P02": (0, 15), "P03": (0, 10), "P04": (0, 20),
+    "P05": (0, 10), "P06": (0, 5), "P07": (0, 4),
+}
+V2_PARENT_ALLOWED = {"P01": [0, 6], "P03": [0, 10]}
+V2_CHILD_ALLOWED = {"P02": [0, 3], "P04": [0, 4], "P05": [0, 1, 2, 3], "P06": [0, 1]}
+V2_MESSAGES = {
+    "P01": "Full Attendance stars can only be 0 or +6.",
+    "P02_weekly": "Performance weekly stars can only be 0 or +3.",
+    "P02_monthly": "Performance monthly stars must be between 0 and +15.",
+    "P03": "Innovation stars can only be 0 or +10 per month.",
+    "P04_weekly": "Learning weekly stars can only be 0 or +4.",
+    "P04_monthly": "Learning monthly stars must be between 0 and +20.",
+    "P05": "Weekly Research Engagement stars can only be 0, +1, +2 or +3.",
+    "P05_parent": "Payable Research stars must be between 0 and +10.",
+    "P06_parent": "Payable Extra Effort stars must be between 0 and +5.",
+    "P07": "Ownership stars must be between 0 and +4 per month.",
+}
+
+
+def _is_v2(line: dict) -> bool:
+    try:
+        return version_for_month(f"{int(line['year']):04d}-{int(line['month']):02d}") == "V2"
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _ranges(line: dict) -> dict:
+    return {**STATIC_PARENT_RANGE, **(V2_STATIC_PARENT_RANGE if _is_v2(line) else {})}
+
+
+def _allowed_children(line: dict) -> dict:
+    return {**CHILD_ALLOWED, **(V2_CHILD_ALLOWED if _is_v2(line) else {})}
+
+
+def _msg(line: dict, key: str) -> str:
+    if _is_v2(line) and key in V2_MESSAGES:
+        return V2_MESSAGES[key]
+    return MESSAGES.get(key, "")
 
 
 def _bad(message: str):
@@ -84,8 +131,12 @@ def parent_bounds(line: dict) -> dict:
     code, sign = line["code"], line["sign"]
     if code in MONTHLY_FIXED:
         return {"allowed": list(MONTHLY_FIXED[code]), "min": min(MONTHLY_FIXED[code]), "max": 0}
-    if code in STATIC_PARENT_RANGE:
-        lo, hi = STATIC_PARENT_RANGE[code]
+    if _is_v2(line) and code in V2_PARENT_ALLOWED:
+        allowed = V2_PARENT_ALLOWED[code]
+        return {"allowed": list(allowed), "min": min(allowed), "max": max(allowed)}
+    ranges = _ranges(line)
+    if code in ranges:
+        lo, hi = ranges[code]
         return {"allowed": None, "min": lo, "max": hi}
     # instance-driven: bounded by number of qualifying children × per-instance star
     span = _child_count(line) * PER_INSTANCE_MAGNITUDE.get(code, 1)
@@ -96,13 +147,13 @@ def parent_bounds(line: dict) -> dict:
 def child_limits(line: dict) -> dict:
     """Allowed per-week / per-instance / per-sequence values for this line."""
     code = line["code"]
-    return {"allowed": CHILD_ALLOWED.get(code),
+    return {"allowed": _allowed_children(line).get(code),
             "fixed": FIXED_INSTANCE_STAR.get(code)}
 
 
 def monthly_entry_range(line: dict) -> dict:
     """Range for the single monthly manual value (P02 / P03 / P04)."""
-    lo, hi = STATIC_PARENT_RANGE.get(line["code"], (0, line.get("cap") or 0))
+    lo, hi = _ranges(line).get(line["code"], (0, line.get("cap") or 0))
     return {"min": lo, "max": hi}
 
 
@@ -115,9 +166,10 @@ def limits_for(line: dict) -> dict:
         "child": child_limits(line),
         "monthly": monthly_entry_range(line) if line["type"] == "manual" else None,
         "child_count": _child_count(line),
-        "message": MESSAGES.get(msg_key or "", ""),
-        "weekly_message": MESSAGES.get(f"{code}_weekly", MESSAGES.get(code, "")),
-        "monthly_message": MESSAGES.get(f"{code}_monthly", MESSAGES.get(code, "")),
+        "message": _msg(line, msg_key or ""),
+        "weekly_message": _msg(line, f"{code}_weekly") or _msg(line, code),
+        "monthly_message": _msg(line, f"{code}_monthly") or _msg(line, code),
+        "version": "V2" if _is_v2(line) else "V1",
     }
 
 
@@ -135,12 +187,12 @@ def validate_override(line: dict, raw) -> int:
     b = parent_bounds(line)
     if b["allowed"] is not None:
         if value not in b["allowed"]:
-            _bad(MESSAGES.get(line["code"], "Value not allowed for this criteria."))
+            _bad(_msg(line, line["code"]) or f"Allowed values: {b['allowed']}.")
         return value
     if value < b["min"] or value > b["max"]:
         code = line["code"]
-        if code in STATIC_PARENT_RANGE:
-            _bad(MESSAGES.get(f"{code}_parent") or MESSAGES.get(code)
+        if code in _ranges(line):
+            _bad(_msg(line, f"{code}_parent") or _msg(line, code)
                  or f"Allowed range is {b['min']} to {b['max']}.")
         n = _child_count(line)
         _bad(f"{line['name']} allows {b['min']} to {b['max']} star(s) this month — "
@@ -153,26 +205,27 @@ def validate_monthly_entry(line: dict, raw) -> int:
     _sign_guard(line, value)
     r = monthly_entry_range(line)
     if value < r["min"] or value > r["max"]:
-        _bad(MESSAGES.get(f"{line['code']}_monthly")
-             or MESSAGES.get(line["code"], f"Allowed range is {r['min']} to {r['max']}."))
+        _bad(_msg(line, f"{line['code']}_monthly") or _msg(line, line["code"])
+             or f"Allowed range is {r['min']} to {r['max']}.")
     return value
 
 
 def validate_weekly_entries(line: dict, weekly: list) -> list:
     if not isinstance(weekly, list):
         _bad("Weekly entries must be a list of week values.")
-    allowed = CHILD_ALLOWED.get(line["code"]) or [0, 1]
+    allowed = _allowed_children(line).get(line["code"]) or [0, 1]
     cleaned, total = [], 0
     for w in weekly:
         if not isinstance(w, dict):
             _bad("Each weekly entry must include a week number and a star value.")
         value = as_star_int(w.get("value", 0), f"{line['name']} week {w.get('week')}")
         if value not in allowed:
-            _bad(MESSAGES.get(f"{line['code']}_weekly") or MESSAGES.get(line["code"], ""))
+            _bad(_msg(line, f"{line['code']}_weekly") or _msg(line, line["code"])
+                 or f"Allowed weekly values: {allowed}.")
         total += value
         cleaned.append({"week": w.get("week"), "start": w.get("start"),
                         "end": w.get("end"), "value": value})
-    cap = STATIC_PARENT_RANGE.get(line["code"], (0, line.get("cap") or 0))[1]
+    cap = _ranges(line).get(line["code"], (0, line.get("cap") or 0))[1]
     if abs(total) > abs(cap):
         _bad(f"{line['name']} cannot exceed {cap} star(s) per month — "
              f"the weekly entries total {total}.")
@@ -196,10 +249,10 @@ def validate_child_override(line: dict, raw) -> int:
     """One week / date / leave / sequence may only carry its allowed child values."""
     value = as_star_int(raw, f"{line['name']} record stars")
     _sign_guard(line, value)
-    allowed = CHILD_ALLOWED.get(line["code"])
+    allowed = _allowed_children(line).get(line["code"])
     if allowed and value not in allowed:
-        _bad(MESSAGES.get(f"{line['code']}_weekly")
-             or MESSAGES.get(line["code"], f"Allowed values: {allowed}."))
+        _bad(_msg(line, f"{line['code']}_weekly") or _msg(line, line["code"])
+             or f"Allowed values: {allowed}.")
     return value
 
 
@@ -218,7 +271,7 @@ def line_violation(line: dict):
         mv = line.get("manual_value") or 0
         if mv < r["min"] or mv > r["max"] or abs(mv - round(mv)) > 1e-9:
             problems.append(f"Monthly manual value {mv:+g} is outside {r['min']}..{r['max']}.")
-        allowed = CHILD_ALLOWED.get(code) or [0, 1]
+        allowed = _allowed_children(line).get(code) or [0, 1]
         for w in line.get("weekly") or []:
             if (w.get("value") or 0) not in allowed:
                 problems.append(f"Week {w.get('week')} value {w.get('value'):+g} is not allowed.")

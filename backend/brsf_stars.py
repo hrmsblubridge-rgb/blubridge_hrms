@@ -63,8 +63,19 @@ CRITERIA = [
     ("N07", "No Show / Unreachable", -1, "manual", "instance", None),
     ("N08", "Unsafe Conduct", -1, "manual", "instance", None),
     ("N09", "Monthly Late Arrivals (More than 3)", -1, "automated", "monthly", 1),
+    # V2 only (reward months from 2026-10) — monthly manual total 0..4
+    ("P07", "Ownership", 1, "manual", "monthly", 4),
 ]
+V2_ONLY_CODES = {"P07"}
 CRITERIA_MAP = {c[0]: c for c in CRITERIA}
+
+
+def criteria_for_month(month: str) -> list:
+    """V2-only criteria never appear in a V1 reward month."""
+    from brsf_v2 import is_v2
+    if is_v2(month):
+        return CRITERIA
+    return [c for c in CRITERIA if c[0] not in V2_ONLY_CODES]
 AUTOMATED_CODES = {c[0] for c in CRITERIA if c[3] == "automated"}
 MANUAL_INSTANCE_CODES = {"N07", "N08"}
 DEFAULT_INSTANCE_STAR = {"N07": -3, "N08": -4}
@@ -703,7 +714,7 @@ async def sync_lines(employee: dict, month: str) -> list:
     system = await compute_system_values(employee, month)
     year, mon = int(month[:4]), int(month[5:7])
     lines = []
-    for code, name, sign, ctype, freq, cap in CRITERIA:
+    for code, name, sign, ctype, freq, cap in criteria_for_month(month):
         key = {"employee_id": employee["id"], "year": year, "month": mon, "code": code}
         existing = await db.brsf_star_lines.find_one(key, {"_id": 0}) or {}
         doc = {
@@ -838,7 +849,7 @@ async def brsf_stars(employee_id: str, month: str, current_user: dict = Depends(
         stored = {l["code"]: l async for l in db.brsf_star_lines.find(
             {"employee_id": employee_id, "year": int(month[:4]), "month": int(month[5:7])}, {"_id": 0})}
         lines = []
-        for c in CRITERIA:
+        for c in criteria_for_month(month):
             if c[0] in stored:
                 l = stored[c[0]]
                 l["limits"], l["validation"] = limits_for(l), line_violation(l)

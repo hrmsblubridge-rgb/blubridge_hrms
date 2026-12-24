@@ -50,7 +50,10 @@ EMPLOYEE_MODULES = [
     {"key": "warnings",             "name": "My Warnings",           "route": "/employee/warnings"},
     {"key": "vigilance",            "name": "Vigilance Report",      "route": "/employee/vigilance"},
     {"key": "asset_request",        "name": "Asset Request",         "route": "/employee/asset-request"},
+    {"key": "star_reward",          "name": "Star Reward",           "route": "/employee/star-reward"},
 ]
+# Modules that stay OFF for employees until an admin enables them.
+DEFAULT_DISABLED_KEYS = {"star_reward"}
 _VALID_KEYS = {m["key"] for m in EMPLOYEE_MODULES}
 
 VISIBILITY_ALL = "ALL"
@@ -153,6 +156,7 @@ _MODULE_PATH_RULES: List[tuple] = [
     ("warnings",             re.compile(r"^/api/(warnings/|employee/warnings)")),
     ("vigilance",            re.compile(r"^/api/vigilance/")),
     ("asset_request",        re.compile(r"^/api/employee/asset-requests")),
+    ("star_reward",          re.compile(r"^/api/employee/star-rewards")),
 ]
 
 MODULE_DENY_BODY = {
@@ -233,7 +237,7 @@ async def ensure_module_visibility_seed():
                 "id": str(uuid.uuid4()),
                 "module_key": m["key"],
                 "module_name": m["name"],
-                "enabled": True,
+                "enabled": m["key"] not in DEFAULT_DISABLED_KEYS,
                 "visibility_mode": VISIBILITY_ALL,
                 "updated_by": "system",
                 "updated_by_id": None,
