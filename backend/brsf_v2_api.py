@@ -277,9 +277,16 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
         "employment_adjustment": None, "applicable_basis": None, "cap": None,
         "payout_percent": rating["payout_percent"], "reward_amount": None,
         "learning_share": None, "attendance_share": None,
-        "configuration_status": "Configured" if salary else "Pending Salary Configuration",
+        "configuration_status": ("Configuration Review Required" if v2.w_needs_review(W)
+                                 else "Configured" if salary else "Pending Salary Configuration"),
     }
-    if gross is not None:
+    if v2.w_needs_review(W):
+        # Only W=4 and W=5 carry approved V2 formulas. Any other calendar
+        # configuration is flagged and its monetary reward is withheld for
+        # review instead of applying an unapproved formula.
+        review.append(f"{W} review week(s) is outside the approved W=4 / W=5 configuration — "
+                      "the monetary reward is withheld until the calendar is reviewed")
+    elif gross is not None:
         basis = v2.prorate_gross(gross, eligible_days, days_in_month) if partial else gross
         cap = v2.cap_for_gross(basis)
         amount = v2.reward_amount(cap, rating["k"])

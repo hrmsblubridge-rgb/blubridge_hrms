@@ -94,5 +94,5 @@ curl -s -o /tmp/o -w "  anonymous variable-pay -> %{http_code}\n" "$B/brsf/v2/va
 echo "== employee Star Reward module default"
 curl -s "$B/settings/module-visibility" "${A[@]}" | python3 -c "
 import sys,json;d=json.load(sys.stdin)
-rows=d.get('modules') or d.get('settings') or []
+rows=d if isinstance(d, list) else (d.get('modules') or d.get('settings') or [])
 print('  ', [(m.get('module_key'),m.get('enabled')) for m in rows if m.get('module_key')=='star_reward'])"

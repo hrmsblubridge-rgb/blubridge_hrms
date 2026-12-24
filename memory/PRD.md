@@ -15,6 +15,62 @@
 
 
 
+## 🆕 2026-12-24 — Star Reward V2 FINAL ACCEPTANCE round (no production deployment)
+Verification-and-defect-correction round over Phase 1 + Phase 2. No feature was added or redesigned.
+
+**Defects found and corrected**
+1. A V2 month whose existing V1 week grouping yields W outside 4/5 (2027-05, 2028-01, 2028-07,
+   2029-12 in 2026-2030) still produced a monetary reward from an unapproved normalization. Now the
+   row reports `Configuration Review Required`, the reward/cap/share are withheld (stars, recognition
+   and the review flag remain), and monetary approval is blocked until the calendar is reviewed.
+2. (Phase 2 round, retained) A fixed per-event penalty could be partially applied through a parent
+   override in V2 (-4 → -3). Parent overrides are now restricted to whole multiples of the fixed
+   magnitude for V2 months; V1 behaviour is unchanged.
+3. Award eligibility for Research Commitment now raises a review note when any review week has no
+   valid research record, instead of silently averaging only the weeks that have data.
+
+**Acceptance results (all executed on the isolated hrms_starv2_test DB, dropped afterwards)**
+- `tests/test_final_calendar_money.py` — 60/60 (week ranges for Oct 2026 → Feb 2028 plus a 30- and a
+  31-day month, four- and five-week Learning/Performance/Research tables, whole-star proof, W=4 65/67/70
+  maxima, deductions never normalized, caps 35k/44k/45k/55k/66k/1L/2.5L, payout ladder, 11/11 only with
+  two actual extra days, ₹13,200 = 9,240+3,960, ₹12,000 = 8,400+3,600, LOP keeps the cap, 15/30 proration
+  ₹6,600, leap-February proration, recognition rules incl. 7 extra days → 5 payable / 7 recognition,
+  raw research 12 → +2 recognition, team average 17.60 with zero-score members).
+- `tests/run_final_acceptance.sh` — 96/96 (the complete positive and negative overwrite matrix incl.
+  every prohibited intermediate value, wrong sign, fraction and above-limit value; reset-override and
+  reset-child-override; five overrides + a waived week + a deleted instance surviving three Auto
+  Calculate runs with no duplicate star, flag or child; dependent score follow-through; historical
+  salary selection Oct→Feb; pending-salary handling; the employee with no star lines across every
+  surface; salary and variable-pay exports incl. whole stars and two-decimal money).
+- `tests/test_final_validity_snapshot.py` — 22/22 (Leave Validity valid / invalid / approved-but-invalid
+  / pending / corrected, deducted once, Admin waiver surviving a validity change; finalized snapshot
+  unchanged after salary, attendance, leave-validity, research, weekly-achievement and team changes,
+  with no duplicate snapshot).
+- `tests/test_final_salary_import.py` — 12/12 (export includes employees without salary, preview detects
+  exactly the changed value with old/new, commit applies one row, replay blocked, re-import reports no
+  change, effective months preserved, no duplicate configuration).
+- Regression re-run: `test_brsf_v2_math.py` ALL PASS, `test_v2_leave_engine.py` 32/32,
+  `run_starv2_phase2_api.sh` 34/34, `run_starv2_phase2_api2.sh` 34/34, `run_starv2_v1_regression.sh`
+  13/13, `run_starv2_api_tests.sh` pass.
+- Browser evidence captured: V1 month view (15 criteria, no Ownership), V2 month view (16 criteria with
+  Ownership), positive override dialog restricted to 0/+6 with the rule text, fixed -4 instance dialog
+  (read-only value), Finalize Month dialog, Employee Gross Salary tab, salary add/edit form, Variable Pay
+  tab with the pending-salary banner, Variable Pay detail (week ranges, groups, money block, review notes,
+  weekly research), Historical Preview with the confirmation footer, Awards & Alerts (all five sections),
+  Settings → Module Visibility showing Star Reward OFF with every other module untouched, and the employee
+  stars-only V2 card (module temporarily enabled, then switched back OFF).
+
+**Production data**: not modified by testing. Live counts re-verified afterwards — 175 employees, 1,422
+leaves, 13,362 attendance rows, 139 users, 0 salary records, all V2 collections empty, no month lock,
+`star_reward` employee visibility OFF. One additive Ownership (P07) row with value 0 appeared on live at
+16:37 UTC for EMP022 / Oct 2026 through normal app usage of the new V2 criterion (opening a V2 month
+creates the missing criterion row); it carries no stars and changes no score, recognition or amount.
+
+**Known limitation**: four future V2 months (2027-05, 2028-01, 2028-07, 2029-12) derive 6 review weeks
+from the existing V1 Monday–Saturday grouping; they are flagged and their monetary reward is withheld
+until the approved W=4/W=5 calendar configuration is decided for them.
+
+
 ## 🆕 2026-12-24 — Star Reward V2 Phase 2 (leave engine, awards, escalations, No Show, snapshots, employee view)
 Additive on top of Phase 1. V1 still owns every reward month up to 2026-09; V2 owns 2026-10 onwards.
 Live data re-verified untouched after all testing: 175 employees, 2,278 V1 star lines, 0 Ownership rows,
