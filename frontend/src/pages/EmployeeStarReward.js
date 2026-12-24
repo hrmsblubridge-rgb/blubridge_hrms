@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import axios from 'axios';
 import { Card } from '../components/ui/card';
@@ -21,11 +22,24 @@ const EmployeeStarReward = () => {
   const [monthly, setMonthly] = useState(null);
   const [expandedMonth, setExpandedMonth] = useState(null);
   const [v2, setV2] = useState(null);
+  const [allowed, setAllowed] = useState(null);   // null = not resolved, fail closed
   const v2Month = (() => {
     const d = new Date();
     d.setMonth(d.getMonth() - 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   })();
+
+  // Module Visibility gate — the Star Reward module is OFF for employees by
+  // default, so a direct URL must not reach this page.
+  useEffect(() => {
+    let active = true;
+    axios.get(`${API}/employee/module-visibility?t=${Date.now()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((res) => {
+      if (active) setAllowed((res.data?.visible_modules || []).includes('star_reward'));
+    }).catch(() => { if (active) setAllowed(false); });
+    return () => { active = false; };
+  }, [token]);
 
   useEffect(() => {
     let cancelled = false;
@@ -57,7 +71,11 @@ const EmployeeStarReward = () => {
     return () => { cancelled = true; };
   }, [token, user]);
 
-  if (loading) {
+  if (allowed === false) {
+    return <Navigate to="/employee/dashboard" replace />;
+  }
+
+  if (loading || allowed === null) {
     return (
       <div className="p-6 text-slate-500 text-sm" data-testid="rewards-loading">Loading your rewards…</div>
     );

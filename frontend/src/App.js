@@ -38,7 +38,7 @@ import EmployeeIssueTickets from "./pages/EmployeeIssueTickets";
 import EmployeeDocuments from "./pages/EmployeeDocuments";
 import EmployeeSalary from "./pages/EmployeeSalary";
 import EmployeeProfile from "./pages/EmployeeProfile";
-// import EmployeeStarReward from "./pages/EmployeeStarReward";  // disabled: Star module HR-only (2026-07-16)
+import EmployeeStarReward from "./pages/EmployeeStarReward";  // gated by Settings → Module Visibility (star_reward, OFF by default)
 import EmployeeOnboarding from "./pages/EmployeeOnboarding";
 import EmployeeLateRequest from "./pages/EmployeeLateRequest";
 import EmployeeEarlyOut from "./pages/EmployeeEarlyOut";
@@ -232,10 +232,11 @@ function App() {
           <Route path="/employee/policies" element={<EmployeeRoute><Policies /></EmployeeRoute>} />
           <Route path="/employee/tickets" element={<EmployeeRoute><EmployeeIssueTickets /></EmployeeRoute>} />
           <Route path="/employee/documents" element={<EmployeeRoute><EmployeeDocuments /></EmployeeRoute>} />
-          {/* Employee Star Reward route DISABLED (2026-07-16 user mandate).
-              Star module is HR-only now. Any direct visit is redirected to
-              the employee dashboard. */}
-          <Route path="/employee/rewards" element={<Navigate to="/employee/dashboard" replace />} />
+          {/* Employee Star Reward — hidden and unreachable while star_reward is
+              disabled in Settings → Module Visibility (the page itself redirects
+              to the dashboard and the API returns 403). */}
+          <Route path="/employee/star-reward" element={<EmployeeRoute><EmployeeStarReward /></EmployeeRoute>} />
+          <Route path="/employee/rewards" element={<Navigate to="/employee/star-reward" replace />} />
           <Route path="/employee/salary" element={<EmployeeRoute><EmployeeSalary /></EmployeeRoute>} />
           <Route path="/employee/payslips" element={<EmployeeRoute><EmployeePayslips /></EmployeeRoute>} />
           <Route path="/employee/late-request" element={<EmployeeRoute><EmployeeLateRequest /></EmployeeRoute>} />

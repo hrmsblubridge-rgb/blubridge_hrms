@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Star Reward V2 — Phase 2 part 2: February financial test, overwrite matrix,
+# NOTE: run on freshly seeded data (T04 checks a first-time generation).
 # Auto Calculate protection and eligibility without existing star lines.
 set -u
 B=http://localhost:8001/api

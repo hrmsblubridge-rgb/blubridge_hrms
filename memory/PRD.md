@@ -15,6 +15,75 @@
 
 
 
+## 🆕 2026-12-24 — Star Reward V2 Phase 2 (leave engine, awards, escalations, No Show, snapshots, employee view)
+Additive on top of Phase 1. V1 still owns every reward month up to 2026-09; V2 owns 2026-10 onwards.
+Live data re-verified untouched after all testing: 175 employees, 2,278 V1 star lines, 0 Ownership rows,
+0 salary rows, every new V2 collection empty, `star_reward` employee module still OFF, no month locks.
+
+**New backend**
+- `brsf_v2_leave.py` — V2 leave timing / validity / proof engine reading the EXISTING Leave Module
+  fields (`leave_validity`, `leave_split`, `created_at`, `supporting_document_url`, `reason`) and
+  attendance punches. Asia/Kolkata; planned ≥ 4 days notice; sick & emergency full/first-half before
+  09:00 (09:00 sharp is late); second-half sick/emergency waived when a first-half punch exists and the
+  request was filed the same day; emergency proof within 24 h (N02 −2); sick leave over two days needs a
+  doctor's certificate (N05 −3); a timing breach and a verified Invalid Leave are deducted ONCE; Valid
+  Leave waives the timing deduction; unknown validity or missing evidence raises a review note instead
+  of a penalty. Also detects No Show candidates at 11:00 (no punch, no leave, no notification).
+- `brsf_v2_awards.py` — award catalogue and workflow: Research Commitment, Learning Champion, Recovery
+  (V2 recognition history only, never a V1 total), Team Excellence (with tie flagging), Research
+  Cohesion, Research Exposure, Collaboration, Research Publish (amount required at approval, never
+  hard-coded); duplicate approval blocked by a unique index; approval history. Unsafe Flag escalation
+  alerts (2-in-2 counselling, 3-in-quarter formal warning, 4-in-4 management review) with one-time
+  acknowledgement and no automatic letter, status change, payroll change or extra deduction. Verified
+  No Show workflow: HR decides 'unreachable' (−3 recorded as an instance on the EXISTING N07 criterion
+  with audit) or 'reachable' (cleared); one decision per employee+date; completed, unlocked months only.
+
+**Extended**
+- `brsf_v2_api.py` — V2 findings replace V1's N01/N02/N05 magnitudes (parent and per-event overrides
+  honoured); finalized months are served from `brsf_v2_results` snapshots so later salary, attendance,
+  leave-validity, research or team changes cannot alter a signed-off result; `/brsf/v2/historical/apply`
+  (explicit confirmation + single-use preview token + stale-score detection, generates missing automatic
+  star lines, never fabricates manual achievements, never rewrites V1 lines); `/brsf/v2/monetary/approve`
+  (blocked while any eligible employee has no applicable gross salary); `/employee/star-rewards/v2`
+  (stars only, no salary/cap/amount/split).
+- `brsf_stars.py` — finalize now snapshots the derived V2 result; reopen releases it. `brsf_validation.py`
+  — V2 only: a fixed per-event penalty can no longer be partially applied at parent level (−4 stays −4).
+- `module_visibility.py` guard unchanged; `App.js` + `EmployeeLayout.js` restore the employee Star Reward
+  route and nav item, both gated by the `star_reward` module (OFF by default, page redirects to the
+  dashboard when disabled).
+
+**Frontend** — one new tab only: Awards & Alerts (`components/StarAwardsTab.js`) with Individual Awards,
+Team Awards, Unsafe Flag Alerts, No Show Review (search + pending filter) and Approval History; Variable
+Pay gained a Leave Evidence table and the historical confirmation footer; the month picker is now shown
+on every month-driven tab; the employee page shows a stars-only V2 card.
+
+**Testing (all executed on the isolated `hrms_starv2_test` DB, dropped afterwards)**
+- `tests/test_brsf_v2_math.py` — ALL PASS (Phase 1 tables, caps, proration, ratings, team average).
+- `tests/test_v2_leave_engine.py` — 32/32 (09:00 boundary, second-half exemption with/without punch,
+  validity valid/invalid/not-set, dedupe, doctor's note 1/2/3 days, emergency proof, planned notice,
+  four late entries, timely vs late vs rejected late request, first-half-leave exclusion, 10:30 sharp).
+- `tests/run_starv2_phase2_api.sh` — 34/34 (awards eligibility/approval/duplicates/amount, history,
+  all three escalation thresholds + acknowledgement, No Show verify/clear/duplicate and its −3 effect,
+  visibility ON/OFF, anonymous and employee denial, historical preview→confirm→token replay, monetary
+  approval blocked then approved, finalized-snapshot immunity to a salary change, reopen release).
+- `tests/run_starv2_phase2_api2.sh` — 34/34 (February 2027 W=4: 67/65/66 stars, ₹13,200 = 9,240+3,960 and
+  ₹12,000 = 8,400+3,600, recognition 25/23, no fifth week; the full positive/negative overwrite matrix;
+  override + explicit zero + waived child survive Auto Calculate; dependent score recalculation;
+  eligible employee with no star lines).
+- `tests/run_starv2_v1_regression.sh` — 13/13 (V1 month keeps 15 criteria, V1 scales, V1 fixed-penalty
+  behaviour, V2 endpoints reject V1 months, V1 summary and Excel export still work).
+- Browser: admin Awards & Alerts (all five sections, approvals, amount validation, acknowledgement,
+  No Show clear/confirm), Variable Pay leave evidence + historical confirm, and the employee V2 card
+  with the module ON and the redirect with it OFF, verified in iteration_117 plus direct screenshots.
+
+**Still open / limitations**
+- The preview UI could not be re-checked against the LIVE database: the live `admin` password was
+  changed by the user (`self_change`), so no live admin login was available; no live password was reset.
+- Historical production application for 2026-10 onwards is deliberately NOT executed.
+- V2 leave automation reads HRMS evidence only; email-to-Super-Team-Lead notifications remain HR-verified
+  (no email monitoring integration was added, as instructed).
+
+
 ## 🆕 2026-12-24 — Star Reward V2 (Phase 1: version framework, scoring, variable pay, gross salary)
 Additive only. V1 (BRSF) stays byte-for-byte in charge of reward months up to 2026-09; V2 applies from
 2026-10. V2 is a DERIVED layer over the existing V1 criteria engine — no stored star line, override,

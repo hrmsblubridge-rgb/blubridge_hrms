@@ -9,7 +9,7 @@ const months = [
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 ];
 
-function MonthPicker({ value, onChange, className, placeholder = "Select month", disabled = false }) {
+function MonthPicker({ value, onChange, className, placeholder = "Select month", disabled = false, "data-testid": testId }) {
   const [isOpen, setIsOpen] = React.useState(false);
   
   // Parse value (format: "YYYY-MM")
@@ -38,6 +38,7 @@ function MonthPicker({ value, onChange, className, placeholder = "Select month",
         <Button
           variant="outline"
           disabled={disabled}
+          data-testid={testId}
           className={cn(
             "w-[140px] justify-start text-left font-normal bg-white border-gray-300",
             !value && "text-muted-foreground",

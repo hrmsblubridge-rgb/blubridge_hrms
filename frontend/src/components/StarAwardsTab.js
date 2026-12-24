@@ -35,7 +35,10 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [verify, setVerify] = useState(null);
+  const [nsSearch, setNsSearch] = useState('');
+  const [nsPendingOnly, setNsPendingOnly] = useState(true);
   const [ack, setAck] = useState(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -61,6 +64,8 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
   useEffect(() => { load(); }, [load]);
 
   const submitApproval = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       const r = await axios.post(`${API}/brsf/v2/awards/approve`, {
         month, scope: approve.scope, award_key: approve.award_key,
@@ -72,9 +77,12 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
       setApprove(null); setAmount(''); setNote('');
       load();
     } catch (e) { toast.error(e?.response?.data?.detail || 'Could not approve the award'); }
+    setBusy(false);
   };
 
   const submitVerify = async (decision) => {
+    if (busy) return;
+    setBusy(true);
     try {
       const r = await axios.post(`${API}/brsf/v2/no-show/verify`, {
         month, employee_id: verify.employee_id, date: verify.date, decision, note,
@@ -83,9 +91,12 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
       setVerify(null); setNote('');
       load();
     } catch (e) { toast.error(e?.response?.data?.detail || 'Could not record the decision'); }
+    setBusy(false);
   };
 
   const submitAck = async () => {
+    if (busy) return;
+    setBusy(true);
     try {
       await axios.post(`${API}/brsf/v2/alerts/acknowledge`, {
         month, employee_id: ack.employee_id, rule: ack.rule, action_taken: note,
@@ -94,6 +105,7 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
       setAck(null); setNote('');
       load();
     } catch (e) { toast.error(e?.response?.data?.detail || 'Could not acknowledge'); }
+    setBusy(false);
   };
 
   if (error) {
@@ -106,6 +118,9 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
   }
 
   const s = awards.summary || {};
+  const nsq = nsSearch.trim().toLowerCase();
+  const noshowRows = noshow.filter((r) => (!nsPendingOnly || !r.decision)
+    && (!nsq || `${r.employee} ${r.custom_employee_id} ${r.date}`.toLowerCase().includes(nsq)));
   const candidates = section === 'individual' ? awards.individual || [] : awards.team || [];
 
   return (
@@ -219,6 +234,21 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
         )}
 
         {section === 'noshow' && (
+          <>
+          <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-b border-slate-200 bg-slate-50">
+            <Input className="w-56 h-8" placeholder="Search employee or date"
+              value={nsSearch} onChange={(e) => setNsSearch(e.target.value)}
+              data-testid="noshow-search-input" />
+            <label className="text-xs text-slate-600 flex items-center gap-1.5">
+              <input type="checkbox" checked={nsPendingOnly}
+                onChange={(e) => setNsPendingOnly(e.target.checked)}
+                data-testid="noshow-pending-toggle" />
+              Pending verification only
+            </label>
+            <span className="text-xs text-slate-500" data-testid="noshow-count">
+              {noshowRows.length} of {noshow.length} date(s)
+            </span>
+          </div>
           <Table>
             <TableHeader><TableRow>
               <TableHead>Employee</TableHead><TableHead>Date</TableHead><TableHead>Detected</TableHead>
@@ -226,12 +256,12 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
               <TableHead className="text-right">Action</TableHead>
             </TableRow></TableHeader>
             <TableBody>
-              {noshow.length === 0 && (
+              {noshowRows.length === 0 && (
                 <TableRow><TableCell colSpan={6} className="text-center text-sm text-slate-500 py-8">
                   No possible No Show detected for this month
                 </TableCell></TableRow>
               )}
-              {noshow.map((r) => (
+              {noshowRows.map((r) => (
                 <TableRow key={`${r.employee_id}-${r.date}`} data-testid={`noshow-row-${r.employee_id}-${r.date}`}>
                   <TableCell className="text-sm">{r.custom_employee_id} · {r.employee}</TableCell>
                   <TableCell className="text-xs">{r.date}</TableCell>
@@ -255,6 +285,7 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
               ))}
             </TableBody>
           </Table>
+          </>
         )}
 
         {section === 'history' && (
@@ -322,7 +353,9 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setApprove(null)} data-testid="award-cancel-btn">Cancel</Button>
-            <Button onClick={submitApproval} data-testid="award-confirm-btn">Approve award</Button>
+            <Button onClick={submitApproval} disabled={busy} data-testid="award-confirm-btn">
+              {busy ? 'Approving…' : 'Approve award'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -342,10 +375,10 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
               placeholder="Verification note" data-testid="noshow-note-input" />
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => submitVerify('reachable')} data-testid="noshow-clear-btn">
+            <Button variant="outline" disabled={busy} onClick={() => submitVerify('reachable')} data-testid="noshow-clear-btn">
               Reachable — clear
             </Button>
-            <Button onClick={() => submitVerify('unreachable')} data-testid="noshow-confirm-btn">
+            <Button disabled={busy} onClick={() => submitVerify('unreachable')} data-testid="noshow-confirm-btn">
               Verified unreachable (-3)
             </Button>
           </DialogFooter>
@@ -368,7 +401,7 @@ export const StarAwardsTab = ({ month, authHeaders }) => {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAck(null)}>Cancel</Button>
-            <Button onClick={submitAck} data-testid="alert-ack-confirm">Acknowledge</Button>
+            <Button onClick={submitAck} disabled={busy} data-testid="alert-ack-confirm">Acknowledge</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

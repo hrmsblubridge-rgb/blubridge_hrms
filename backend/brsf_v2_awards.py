@@ -14,8 +14,8 @@ from fastapi import Body, Depends, HTTPException
 
 from server import api_router, db, get_current_user, get_ist_now
 from brsf_stars import (
-    _audit, _minutes_to_hhmm, _require_star_admin, _save_line, eligible_employees, month_lock,
-    sync_lines,
+    _audit, _minutes_to_hhmm, _require_completed_month, _require_star_admin, _save_line,
+    eligible_employees, month_lock, sync_lines,
 )
 import brsf_v2 as v2
 import brsf_v2_leave as v2leave
@@ -473,6 +473,7 @@ async def verify_no_show(payload: dict = Body(...), current_user: dict = Depends
                             detail="Decision must be 'unreachable' (apply -3) or 'reachable' (clear)")
     if not employee_id or len(day) != 10:
         raise HTTPException(status_code=400, detail="A valid employee and date are required")
+    _require_completed_month(month)
     if await month_lock(month):
         raise HTTPException(status_code=400, detail=f"{month} is finalized and cannot be changed")
     existing = await db.brsf_v2_noshow.find_one(

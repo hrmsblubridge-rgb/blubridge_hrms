@@ -7,6 +7,13 @@
 > ever fails, re-set it to EXACTLY `HrAdmin@2109` (SHA256 `password_hash`) —
 > never invent a new password.
 
+> ⚠️ 2026-12-24: the LIVE database's `admin` account now has
+> `password_updated_method: 'self_change'` — the pinned `HrAdmin@2109` no longer
+> matches the live hash, so preview logins against the LIVE DB need the password
+> the user set themselves. Do NOT reset a live password without the user asking.
+> (`HrAdmin@2109` still works in the isolated Star Reward test database, which
+> seeds its own admin user.)
+
 ## Admin Accounts
 - **HR Admin**: `admin` / `HrAdmin@2109` (role: hr) — 🔒 PINNED (user mandate 2026-09-21, was `HrAdmin786$`). VERIFIED WORKING.
 - **System Admin**: `sysadmin` / `pass123` (role: system_admin)

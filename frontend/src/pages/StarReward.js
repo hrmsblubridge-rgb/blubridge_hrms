@@ -621,9 +621,10 @@ const StarReward = () => {
           </div>
         </div>
 
-        {activeTab === "teams" && (
+        {["teams", "gross-salary", "variable-pay", "awards"].includes(activeTab) && (
         <div className="card-flat p-6">
           <div className="flex flex-wrap items-end gap-4">
+            {activeTab === "teams" && (
             <div>
               <Label className="text-sm text-slate-600 mb-1.5 block">Team</Label>
               <Select value={filters.team} onValueChange={(v) => setFilters({ ...filters, team: v })}>
@@ -634,17 +635,22 @@ const StarReward = () => {
                 </SelectContent>
               </Select>
             </div>
+            )}
             <div>
               <Label className="text-sm text-slate-600 mb-1.5 block">Month</Label>
               <MonthPicker value={filters.month} onChange={(v) => setFilters({ ...filters, month: v })} className="w-36" data-testid="filter-month" />
             </div>
+            {activeTab === "teams" && (
             <div>
               <Label className="text-sm text-slate-600 mb-1.5 block">Search</Label>
               <Input placeholder="Name or email..." value={filters.search} onChange={(e) => setFilters({ ...filters, search: e.target.value })} className="w-48 rounded-lg" data-testid="filter-search" />
             </div>
+            )}
+            {activeTab === "teams" && (
             <Button onClick={handleApply} className="bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white rounded-lg shadow-lg shadow-amber-500/20" data-testid="apply-btn">
               Apply
             </Button>
+            )}
           </div>
         </div>
         )}

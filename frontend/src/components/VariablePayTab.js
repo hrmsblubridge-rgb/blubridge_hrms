@@ -390,7 +390,7 @@ export const VariablePayTab = ({ month, authHeaders }) => {
                       <TableCell className="text-xs">{r.learning_weeks} → {r.payable_learning}</TableCell>
                       <TableCell className="text-xs">{r.performance_weeks} → {r.payable_performance}</TableCell>
                       <TableCell className="text-xs">{r.R} → {r.N} → {r.payable_research}</TableCell>
-                      <TableCell className="text-xs">{r.cap ?? '—'}</TableCell>
+                      <TableCell className="text-xs">{r.cap == null ? '—' : `₹${Number(r.cap).toLocaleString('en-IN')}`}</TableCell>
                       <TableCell className="text-xs">{money(r.reward_amount)}</TableCell>
                       <TableCell className="text-xs">{(r.protected_overrides || []).join(', ') || '—'}</TableCell>
                       <TableCell className="text-xs">{(r.review_flags || []).length}</TableCell>

@@ -90,7 +90,6 @@ const EmployeeLayout = ({ children }) => {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [hasVigilance, setHasVigilance] = useState(false);
-  const [hasStarRewards, setHasStarRewards] = useState(false);
   const [warningsCount, setWarningsCount] = useState(0);
   const [visibleModuleKeys, setVisibleModuleKeys] = useState(null); // null = not resolved yet
 
@@ -130,10 +129,6 @@ const EmployeeLayout = ({ children }) => {
     return () => { active = false; };
   }, [token]);
 
-  // "My Rewards" is DISABLED for all employees (2026-07-16 user mandate).
-  // The Star Reward module is HR-only now — visible in the admin sidebar
-  // only. We keep the state variable so the render code below stays a
-  // no-op without a bigger refactor; it will always remain false.
 
   // "My Warnings" nav shows only if the employee has ≥1 warning record
   // (mirrors the graceful "My Rewards" reveal pattern — no dead nav entries).
@@ -154,10 +149,13 @@ const EmployeeLayout = ({ children }) => {
   // it from day one to upload onboarding documents at their pace.)
   const visibleNavItems = (() => {
     let items = [...navItems];
-    if (hasStarRewards) {
-      // Insert "My Rewards" right after Holidays (near the recognition/policies group)
+    {
+      // "My Star Rewards" carries moduleKey 'star_reward', so the Module
+      // Visibility filter below hides it unless an admin enables the module
+      // (disabled by default).
       const insertAt = items.findIndex((i) => i.path === '/employee/holidays');
-      const rewardItem = { path: '/employee/rewards', label: 'My Rewards', icon: Star, moduleKey: null };
+      const rewardItem = { path: '/employee/star-reward', label: 'My Star Rewards',
+                           icon: Star, moduleKey: 'star_reward' };
       items.splice(insertAt >= 0 ? insertAt + 1 : items.length, 0, rewardItem);
     }
     if (hasVigilance) items.push({ path: '/employee/vigilance', label: 'Vigilance Report', icon: ShieldAlert, moduleKey: 'vigilance' });

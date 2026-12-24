@@ -1,0 +1,59 @@
+{
+  "summary": "Browser-only test of Star Reward V2 Phase 2 on hrms_starv2_test via the preview URL. The admin side works: the 'Awards & Alerts' tab (all five sections), individual and team approvals, the research_publish amount check, Approval History, Unsafe Flag acknowledge, No Show clear/confirm, the Leave Evidence table in the Variable Pay detail, and Historical Preview plus 'Confirm & record V2 results'. The existing tabs and Settings tabs still render. CRITICAL: the employee V2 card (employee-v2-card) cannot be reached even when star_reward is ENABLED in Module Visibility. EmployeeStarReward.js is not routed (its import in App.js is commented out), /employee/star-reward and /employee/rewards both send the user to /employee/dashboard, and the sidebar has no Star Reward item. star_reward was set back to OFF at the end.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/brsf/v2/no-show", "issue": "Lists 225 'Pending verification' rows for 2026-11: 25 per employee, Mon–Sat. The dummy employees have no attendance records, so every working day counts as absent. This includes SR001/SR003/SR004, which the awards logic marks 'Full attendance: yes'. This comes from the seed data, not the UI, but No Show and award attendance disagree."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "App.js routes / EmployeeLayout.js", "issue": "The employee V2 card cannot be reached. App.js line 41 has the EmployeeStarReward import commented out ('disabled: Star module HR-only'). There is no <Route path='/employee/star-reward'>, and /employee/rewards is a <Navigate to='/employee/dashboard'>. EmployeeLayout has no nav item with moduleKey 'star_reward', and hasStarRewards is never set to true (setHasStarRewards is never called). With star_reward ON (Show to All), sr001 sees no Star Reward item and both URLs redirect to the dashboard. The 'hide when disabled' part works only because the page is never shown.", "selector": "[data-testid=employee-v2-card]", "priority": "CRITICAL"}
+    ],
+    "integration_issues": [
+      {"flow": "Star Reward month filter", "issue": "The page-level month filter (filters.month), which feeds the Variable Pay, Gross Salary and Awards & Alerts tabs, is only shown when the Teams tab is active (StarReward.js line 624: activeTab === 'teams'). The Awards & Alerts and Variable Pay tabs have no visible month selector. An admin who changes the month in the Employees tab's own picker (BrsfFramework) still gets the current month (2026-12) in Awards & Alerts. During testing the month could only be changed by going to Teams → Month first.", "affected_selectors": ["[data-testid=tab-awards]", "[data-testid=tab-variable-pay]", "[data-testid=filter-month]"]},
+      {"flow": "Award approve dialog", "issue": "award-confirm-btn is not disabled while the request is in flight. A double-click sent two POSTs: the backend rejected the duplicate correctly, but the user saw a success toast and an error toast ('already approved') at the same time. The same pattern exists on noshow-confirm-btn, noshow-clear-btn and alert-ack-confirm.", "affected_selectors": ["[data-testid=award-confirm-btn]", "[data-testid=noshow-confirm-btn]", "[data-testid=alert-ack-confirm]"]}
+    ],
+    "design_issues": [
+      {"screen": "Awards & Alerts → No Show Review", "issues": ["225 rows render with no pagination, search or employee filter, so the table is very long", "The 'Detected' column shows a static '11:00 IST' on every row"]},
+      {"screen": "Variable Pay → Historical Preview", "issues": ["The Cap column shows raw numbers (10000, 13200) while Reward uses ₹ formatting", "After 'Confirm & record V2 results' succeeds, reopening the preview gives no 'already recorded' indication and the button can be pressed again"]},
+      {"screen": "MonthPicker component", "issue_note": "The data-testid prop passed to MonthPicker (filter-month) is not forwarded to the DOM, so the month picker has no test id", "issues": ["data-testid='filter-month' is not rendered; MonthPicker drops the prop"]}
+    ]
+  },
+  "passed_flows": [
+    "Admin login → Star Reward; tabs Employees, Teams, Overall Star, Employee Gross Salary, Variable Pay and Awards & Alerts all render with no page errors and no 5xx responses",
+    "The five Awards & Alerts sections switch correctly (individual / team / alerts / noshow / history)",
+    "Individual Awards (2026-11) show Eligible / Not eligible badges and review notes. Approving SR001 Learning Champion: dialog → confirm → toast 'Learning Champion approved for Perfect Eleven (2026-11).' → row 'Approved', button 'Recorded' and disabled; Approved counter goes 0→1",
+    "Team Awards: research_publish-Alpha with no amount → toast 'This award needs the management-approved amount'; with 'abc' → 'The approved amount must be a number'; with 15000 → approved; a duplicate POST → 400 'already approved'",
+    "Approval History lists both approvals with amount (₹15,000 / ₹2,000), approver admin and timestamp",
+    "Unsafe Flag Alerts (2027-01): SR005 Flag History rows for HR counselling, Formal warning review and Management review. Acknowledging counselling → toast 'Escalation acknowledged' → button 'Acknowledged' and disabled",
+    "No Show (2026-11): FEB1 2026-11-02 'Reachable — clear' → 'Cleared' and toast 'no deduction applied'; FEB1 2026-11-03 'Verified unreachable (-3)' → 'Verified No Show (-3)' and toast '-3 recorded under N07'; both buttons then read 'Verified' and are disabled",
+    "Variable Pay detail: the Leave Evidence (V2 timing & validity) table renders between the Weekly Research Engagement and Deductions tables when a leave exists (checked with a temporary TEST_ leave, since deleted)",
+    "Historical Preview 2026-11: read-only table with 9 rows and the new footer; Confirm → browser confirm accepted → toast 'V2 results recorded for 9 employee(s).'",
+    "Employee sr001 with star_reward OFF: no sidebar item, /employee/star-reward redirects to the dashboard",
+    "Regression: all ten Settings tabs including API Key Management open; employee Attendance, Leave, Holidays, Payslips, Policies and Profile pages load"
+  ],
+  "not_verified": [
+    "'Month finalized — protected' disabled state: no month is locked in brsf_month_locks and finalizing is a bulk action, so it was not triggered. Code review: disabled={applying || preview.finalized} and the label logic are correct",
+    "employee-v2-card content (score, recognition, no money): the page cannot be reached (see the critical bug). Code review: the backend endpoint returns no salary, cap or amount fields and the card shows stars only"
+  ],
+  "test_report_links": [],
+  "action_items": [
+    "CRITICAL: Re-enable the employee Star Reward page. Restore the EmployeeStarReward import in App.js and add <Route path='/employee/star-reward' element={<EmployeeRoute><EmployeeStarReward/></EmployeeRoute>}/>. Add an EmployeeLayout navItem { path: '/employee/star-reward', label: 'Star Reward', moduleKey: 'star_reward' } and add ['/employee/star-reward','star_reward'] to MODULE_ROUTES so the module-visibility gate hides and blocks it while disabled. Then verify that employee-v2-card shows for sr001 when enabled and is hidden or redirected when disabled.",
+    "Show the month picker for the Awards & Alerts and Variable Pay tabs (and Gross Salary), or move it out of the activeTab === 'teams' condition, so admins can pick the reward month in place",
+    "Disable the confirm buttons (award-confirm-btn, noshow-confirm-btn/clear-btn, alert-ack-confirm) while their request is in flight, to stop double submits and conflicting toasts",
+    "Optional: paginate or filter the No Show Review table; format the Cap column with ₹; forward data-testid in MonthPicker"
+  ],
+  "critical_code_review_comments": [
+    "StarAwardsTab and VariablePayTab get authHeaders={getAuthHeaders()} (a new object on every parent render), which is a dependency of useCallback(load). Every re-render of StarReward triggers a full reload of four (Awards) or one (Variable Pay) API calls. Memoize the headers or depend on the token string.",
+    "EmployeeLayout: hasStarRewards state is declared but never set, so the 'My Rewards' nav branch is dead code.",
+    "EmployeeStarReward v2Month is always the previous calendar month with no selector, so employees can only ever see one V2 month."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (frontend-only run)", "frontend": "about 85% (10 of 12 requested flows pass; the employee V2 card is unreachable; the finalized state was not triggerable)"},
+  "seed_data_creation": "Records created in the isolated hrms_starv2_test database through the UI: individual award SR001 learning_champion 2026-11 (id 6d43c45e-b74e-41ea-a354-b855ca3e9eae); team award research_publish Alpha 2026-11 at ₹15,000 (id 550d175d-3272-49ee-ab3d-bc10fdba096e); alert acknowledgement SR005 counselling 2027-01; No Show decisions FEB1 2026-11-02 (reachable) and 2026-11-03 (unreachable, -3 N07); historical V2 apply for 2026-11 (9 employees). A temporary leave (id TEST_leave_sr001_ui) was inserted and then deleted by id. Module visibility star_reward was toggled ON and back OFF (final state OFF).",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "The page-level month filter appears only on the Teams tab (click tab-teams, then the calendar button inside .card-flat; MonthPicker has no testid). In 2026-11 these are now already approved or verified: SR001 learning_champion, research_publish-Alpha, FEB1 No Show 11-02 and 11-03. SR005 counselling 2027-01 is acknowledged. Pick other rows for re-tests. star_reward must stay OFF at the end. The employee route /employee/star-reward does not exist yet; check the App.js and EmployeeLayout fix first.",
+  "rca of the issue": "Employee V2 card unreachable. In 2026-07-16 the employee Star page was disabled ('Star module HR-only'): the import in App.js was commented out, /employee/rewards was pointed at /employee/dashboard, and the sidebar entry was removed. Phase 2 added employee-v2-card inside EmployeeStarReward.js but did not restore the route or nav item, and the module_visibility registry (route /employee/star-reward) has no frontend route behind it. Reproduce: as admin set star_reward ON → log in as sr001 → open /employee/star-reward → you land on /employee/dashboard. Fix: add the route, the nav item with moduleKey star_reward, and the MODULE_ROUTES entry."
+}

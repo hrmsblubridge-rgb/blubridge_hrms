@@ -140,6 +140,13 @@ SR003=$(curl -s -H "$A" "$B/brsf/v2/variable-pay?month=2026-11&search=Pending" |
 R=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$B/brsf/v2/salaries" -H "$A" -H 'Content-Type: application/json' \
   -d "{\"employee_id\":\"$SR003\",\"effective_month\":\"2026-11\",\"gross_salary\":40000}")
 chk "T46a missing salary configured before finalization" "$R" 200
+# every remaining employee without an applicable salary must be configured first
+for CODE in FEB0 FEB1 FEB2 NOLINE; do
+  EMP=$(curl -s -H "$A" "$B/brsf/v2/variable-pay?month=2026-11&search=$CODE" | $PY -c 'import sys,json;r=json.load(sys.stdin)["rows"];print(r[0]["employee_id"] if r else "")')
+  [ -n "$EMP" ] && curl -s -o /dev/null -X POST "$B/brsf/v2/salaries" -H "$A" -H 'Content-Type: application/json' \
+     -d "{\"employee_id\":\"$EMP\",\"effective_month\":\"2026-11\",\"gross_salary\":40000}"
+done
+
 FIN=$(curl -s -X POST "$B/brsf/finalize" -H "$A" -H 'Content-Type: application/json' -d '{"month":"2026-11","note":"phase2 test"}')
 echo "$FIN" | $PY -c "import sys,json;d=json.load(sys.stdin);print('FINALIZE',d.get('v2_snapshot'))"
 SNAP_SCORE=$(curl -s -H "$A" "$B/brsf/v2/variable-pay/$SR001?month=2026-11" | $PY -c 'import sys,json;print(json.load(sys.stdin)["score"])')
