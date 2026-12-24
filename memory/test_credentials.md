@@ -124,3 +124,12 @@ While this feature was being tested the preview backend pointed at LOCAL mongo
 - `admin` / `HrAdmin@2109` (hr)
 - `sysadmin` / `pass123` (system_admin)
 Seed script: `/app/backend/tests/seed_apikey_test.py`. Atlas config restored after testing.
+
+## 2026-12-23 — Policy acknowledgement enforcement testing (ISOLATED LOCAL DB `hrms_policy_test`)
+Preview backend temporarily points at LOCAL mongo (`mongodb://localhost:27017`, DB `hrms_policy_test`)
+with `POLICY_ACK_ENFORCEMENT_ENABLED="true"`. Seeded accounts (seed: `/app/backend/tests/seed_policy_enforcement_test.py`):
+- `admin` / `HrAdmin@2109` (hr, exempt from the gate)
+- `allacked` / `Test@1234` — PT001, 0 pending (legacy acks honoured)
+- `partial` / `Test@1234` — PT002, 1 pending
+- `noneacked` / `Test@1234` — PT003, 3 pending
+- `nopolicy` / `Test@1234` — PT004, Support Staff

@@ -31,9 +31,8 @@ import {
   Receipt,
   HardDrive,
   PackagePlus,
-  Lock,
 } from 'lucide-react';
-import { isPolicyAllowedPath, policyRestricted } from './PolicyGate';
+import { policyRestricted } from './PolicyGate';
 import { Button } from './ui/button';
 import EmployeeAvatar from './EmployeeAvatar';
 import { formatDate, formatDateWithDay } from '../lib/dateFormat';
@@ -272,7 +271,6 @@ const EmployeeLayout = ({ children }) => {
           <p className="px-4 py-2 text-[10px] font-semibold text-slate-400 uppercase tracking-widest">Menu</p>
           {visibleNavItems.map((item, index) => {
             const isActive = location.pathname === item.path;
-            const locked = ackRestricted && !isPolicyAllowedPath(item.path, true);
             const policyBadge = ackRestricted && item.path === '/employee/policies' ? policyStatus.pending_count : null;
             return (
               <NavLink
@@ -282,14 +280,12 @@ const EmployeeLayout = ({ children }) => {
                 className={`
                   nav-item animate-slide-up
                   ${isActive ? 'nav-item-active' : 'nav-item-inactive'}
-                  ${locked ? 'opacity-50' : ''}
                 `}
                 style={{ animationDelay: `${index * 0.03}s` }}
                 data-testid={`nav-${item.path.replace('/employee/', '')}`}
               >
                 <item.icon className="w-5 h-5" strokeWidth={isActive ? 2 : 1.5} />
                 <span className="flex-1">{item.label}</span>
-                {locked ? <Lock className="w-3.5 h-3.5 text-slate-400" data-testid={`nav-lock-${item.path.replace('/employee/', '')}`} /> : null}
                 {policyBadge ? (
                   <span className="ml-auto text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-red-500 text-white min-w-[18px] text-center" data-testid="nav-policies-pending-badge">{policyBadge}</span>
                 ) : item.badge ? (

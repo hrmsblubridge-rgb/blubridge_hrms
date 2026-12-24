@@ -59,7 +59,7 @@ import OperationalVigilance from "./pages/OperationalVigilance";
 import Warnings from "./pages/Warnings";
 import EmployeeWarnings from "./pages/EmployeeWarnings";
 import { FEATURE_FLAGS } from "./config/featureFlags";
-import { PolicyGate } from "./components/PolicyGate";
+import { PolicyGate, PolicyAckRequiredDialog } from "./components/PolicyGate";
 import "./App.css";
 
 const ProtectedRoute = ({ children, allowedRoles }) => {
@@ -174,6 +174,7 @@ function App() {
             },
           }}
         />
+        <PolicyAckRequiredDialog />
         <Routes>
           {/* Auth Routes */}
           <Route path="/login" element={<Login />} />

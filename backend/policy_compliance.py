@@ -50,6 +50,7 @@ _EMPLOYEE_ALLOW = [
     ({"GET"}, re.compile(r"^/api/employee/dashboard(/weekly-hours)?$")),
     ({"GET"}, re.compile(r"^/api/dashboard/birthdays$")),
     ({"GET"}, re.compile(r"^/api/employee/module-visibility$")),
+    ({"GET"}, re.compile(r"^/api/employee/profile$")),
     ({"GET"}, re.compile(r"^/api/employee-profile/documents(/[^/]+)*$")),
     ({"GET"}, re.compile(r"^/api/onboarding/my-status$")),
     ({"POST"}, re.compile(r"^/api/onboarding/(upload-document|submit)$")),
@@ -81,21 +82,39 @@ def _employee_path_allowed(request: Request) -> bool:
     return _match(_EMPLOYEE_ALLOW, method, path)
 
 
+async def _is_legacy_baseline(policy: dict) -> bool:
+    """True while the policy's current version is the baseline created when versioning was
+    switched on (no admin has published a new version since). Acknowledgements recorded before
+    versioning existed remain valid for such a baseline — introducing enforcement must never
+    turn a completed acknowledgement back into a pending one."""
+    src = policy.get("current_version_source")
+    if src:
+        return src == "legacy_baseline"
+    vid = policy.get("current_version_id")
+    if not vid:
+        return False
+    ver = await _deps["db"].policy_versions.find_one({"id": vid}, {"_id": 0, "source": 1})
+    return (ver or {}).get("source") == "legacy_baseline"
+
+
 async def current_ack_lookup(policy: dict, employee_ids: list) -> dict:
     """{employee_id: acknowledged_at} for acks that satisfy the policy's CURRENT published version.
     Version-specific acks live in `policy_ack_records`. A legacy row in `policy_acknowledgements`
-    counts ONLY when it carries explicit evidence of the exact content (version label AND content
-    hash equal to the current version). Timestamps alone are never accepted as evidence."""
+    counts when the current version is the legacy baseline (one-time acknowledgement already done),
+    or when it carries explicit evidence of the exact content (version label AND content hash equal
+    to the current version). A new version published by an admin therefore requires a fresh ack,
+    while historical acknowledgements are always preserved and never re-requested."""
     db, pid = _deps["db"], policy["id"]
     ids = [e for e in employee_ids if e]
     if not ids:
         return {}
     out: dict = {}
-    if not enabled() or not policy.get("current_version_id"):
+    if not enabled() or not policy.get("current_version_id") or await _is_legacy_baseline(policy):
         async for a in db.policy_acknowledgements.find({"policy_id": pid, "employee_id": {"$in": ids}},
                                                        {"_id": 0, "employee_id": 1, "acknowledged_at": 1}):
             out[a["employee_id"]] = a.get("acknowledged_at")
-        return out
+        if not enabled() or not policy.get("current_version_id"):
+            return out
     chash = policy.get("current_content_hash")
     if chash and policy.get("version"):
         async for a in db.policy_acknowledgements.find(
@@ -174,16 +193,24 @@ async def enforce(request: Request, user: dict):
     """Called from get_current_user on every protected request."""
     if not enabled() or not user.get("employee_id"):
         return
+    # Admin / HR Admin access is never restricted by this gate.
+    if user.get("role") in _deps["ALL_ADMIN_ROLES"]:
+        return
     if _employee_path_allowed(request):
         return
-    pending = await pending_for_user(user, use_cache=True)
-    if not pending:
+    try:
+        pending = await pending_for_user(user, use_cache=True)
+    except Exception as exc:
+        # A failed lookup must never lock an employee out, and must never be read as
+        # "everything is acknowledged" either — allow this request and retry next time.
+        _clear_cache.pop(user.get("employee_id"), None)
+        try:
+            await _deps["log_audit"](user.get("id"), "policy_ack_lookup_failed", "policy_compliance",
+                                     None, f"{type(exc).__name__}: {str(exc)[:200]}")
+        except Exception:
+            pass
         return
-    method, path = request.method.upper(), request.url.path
-    if user.get("role") in _deps["ALL_ADMIN_ROLES"] and _match(_MANAGER_ALLOW, method, path):
-        if method != "GET":
-            await _deps["log_audit"](user.get("id"), "policy_ack_manager_exception", "policy_compliance",
-                                     None, f"{method} {path} while {len(pending)} acknowledgement(s) pending")
+    if not pending:
         return
     raise HTTPException(status_code=403, detail={
         "code": ACK_REQUIRED_CODE, "message": ACK_REQUIRED_MSG, "pending_count": len(pending)})
@@ -221,6 +248,7 @@ async def startup_sync():
         })
         await db.policies.update_one({"id": p["id"]}, {"$set": {
             "current_version_id": vid, "version_published_at": published_at,
+            "current_version_source": "legacy_baseline" if baseline else "code_deploy",
             "current_content_hash": content_hash(p.get("content"))}})
         changed = True
     if changed:
@@ -286,7 +314,15 @@ def register(api_router, deps: dict):
 
     @api_router.get("/policy-compliance/status")
     async def compliance_status(current_user: dict = Depends(get_current_user)):
-        pending = await pending_for_user(current_user)
+        if enabled() and current_user.get("role") in READERS:
+            # Admin / HR Admin are exempt from the gate — report them as unrestricted.
+            return {"enforcement_enabled": True, "exempt": True, "pending_count": 0, "pending": []}
+        try:
+            pending = await pending_for_user(current_user)
+        except Exception:
+            # Never report "all acknowledged" on a failed lookup, and never lock the UI.
+            return {"enforcement_enabled": enabled(), "lookup_failed": True,
+                    "pending_count": 0, "pending": []}
         return {"enforcement_enabled": enabled(), "pending_count": len(pending), "pending": pending}
 
     @api_router.post("/policies/{policy_id}/view")
@@ -379,6 +415,7 @@ def register(api_router, deps: dict):
             {"$set": {"content": draft["content"], "version": draft["version"],
                       "effective_date": draft.get("effective_date"), "current_version_id": draft["id"],
                       "version_published_at": now, "current_content_hash": content_hash(draft["content"]),
+                      "current_version_source": "admin_publish",
                       "managed_in_app": True,
                       "updated_at": now}})
         if not res.modified_count:
