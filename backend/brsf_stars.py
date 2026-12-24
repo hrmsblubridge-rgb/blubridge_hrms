@@ -709,8 +709,13 @@ def _resolve_final(line: dict) -> float:
     return round(val, 2)
 
 
-async def sync_lines(employee: dict, month: str) -> list:
-    """Idempotent upsert of the 14 parent lines (+ automated children)."""
+async def sync_lines(employee: dict, month: str, read_only: bool = False) -> list:
+    """Idempotent upsert of the parent lines (+ automated children).
+
+    `read_only=True` computes and returns the same lines without writing
+    anything, so simply viewing a month never creates a persistent star record
+    (including the V2 Ownership criterion).
+    """
     system = await compute_system_values(employee, month)
     year, mon = int(month[:4]), int(month[5:7])
     lines = []
@@ -734,13 +739,20 @@ async def sync_lines(employee: dict, month: str) -> list:
             "override_reason": existing.get("override_reason"),
             "changed_by": existing.get("changed_by"),
             "changed_at": existing.get("changed_at"),
+            "manual_entered_by": existing.get("manual_entered_by"),
+            "manual_entered_at": existing.get("manual_entered_at"),
             "created_at": existing.get("created_at") or _utc_now_iso(),
             "updated_at": _utc_now_iso(),
         }
         doc["final_value"] = _resolve_final(doc)
         doc["status"] = ("Manually Overridden" if doc["override_value"] is not None
                          else ("Auto" if ctype == "automated" else "Manual"))
-        await db.brsf_star_lines.update_one(key, {"$set": doc}, upsert=True)
+        if read_only:
+            doc["transient"] = not existing
+        else:
+            await db.brsf_star_lines.update_one(key, {"$set": doc}, upsert=True)
+        doc["manual_entered"] = bool(existing.get("manual_entered_by")
+                                     or existing.get("changed_by"))
         doc["limits"] = limits_for(doc)
         doc["validation"] = line_violation(doc)
         lines.append(doc)
@@ -761,8 +773,21 @@ async def _audit(user: dict, line: dict, prev, new, reason: str, action: str,
     })
 
 
-async def _get_line(line_id: str) -> dict:
+async def _get_line(line_id: str, ctx: Optional[dict] = None) -> dict:
     line = await db.brsf_star_lines.find_one({"id": line_id}, {"_id": 0})
+    if not line and ctx and ctx.get("employee_id") and ctx.get("month") and ctx.get("code"):
+        # the line was only displayed (viewing never persists); the authorized
+        # save itself creates it before applying the change
+        month_ctx = str(ctx["month"])
+        _require_completed_month(month_ctx)
+        await require_open_month(month_ctx)
+        emp = next((e for e in await eligible_employees(month_ctx)
+                    if e["id"] == ctx["employee_id"]), None)
+        if emp:
+            await sync_lines(emp, month_ctx)
+            line = await db.brsf_star_lines.find_one(
+                {"employee_id": emp["id"], "year": int(month_ctx[:4]),
+                 "month": int(month_ctx[5:7]), "code": ctx["code"]}, {"_id": 0})
     if not line:
         raise HTTPException(status_code=404, detail="Star line not found")
     month = f"{line['year']:04d}-{line['month']:02d}"
@@ -855,7 +880,7 @@ async def brsf_stars(employee_id: str, month: str, current_user: dict = Depends(
                 l["limits"], l["validation"] = limits_for(l), line_violation(l)
                 lines.append(l)
     else:
-        lines = await sync_lines(emp, month)
+        lines = await sync_lines(emp, month, read_only=True)
     m_start, m_end = _month_bounds(month)
     conf = _parse_iso(emp.get("confirmation_date"))
     win_start = max(m_start, conf) if conf else m_start
@@ -863,6 +888,7 @@ async def brsf_stars(employee_id: str, month: str, current_user: dict = Depends(
              for b in _week_buckets(win_start, m_end)]
     return {"employee": emp, "month": month, "lines": lines,
             "weeks": weeks, "totals": _totals(lines),
+            "generated": not any(l.get("transient") for l in lines),
             "month_completed": _month_is_completed(month), "finalized": lock}
 
 
@@ -894,7 +920,7 @@ async def brsf_recalculate(payload: dict = Body(...), current_user: dict = Depen
 async def brsf_override(line_id: str, payload: dict = Body(...),
                         current_user: dict = Depends(get_current_user)):
     _require_star_admin(current_user)
-    line = await _get_line(line_id)
+    line = await _get_line(line_id, payload)
     value = validate_override(line, payload.get("value"))
     prev = line["final_value"]
     line.update({"override_value": value, "override_reason": payload.get("reason"),
@@ -932,6 +958,17 @@ async def brsf_child_override(line_id: str, payload: dict = Body(...),
                             detail="This criteria does not support child-level overrides")
     key = payload.get("key")
     child = next((c for c in line.get("system_children") or [] if c.get("key") == key), None)
+    if child is None:
+        # the stored automated children may predate the latest calculation
+        # (viewing never refreshes them); the authorized save refreshes first
+        month_ref = f"{line['year']:04d}-{line['month']:02d}"
+        emp_ref = next((e for e in await eligible_employees(month_ref)
+                        if e["id"] == line["employee_id"]), None)
+        if emp_ref:
+            await sync_lines(emp_ref, month_ref)
+            line = await db.brsf_star_lines.find_one({"id": line["id"]}, {"_id": 0}) or line
+            child = next((c for c in line.get("system_children") or []
+                          if c.get("key") == key), None)
     if not child:
         raise HTTPException(status_code=404, detail="Child record not found for this criteria")
     if child.get("applicable") is False:
@@ -975,7 +1012,7 @@ async def brsf_manual_entry(line_id: str, payload: dict = Body(...),
                             current_user: dict = Depends(get_current_user)):
     """Monthly OR weekly manual entry for P02 / P03 / P04 (never both)."""
     _require_star_admin(current_user)
-    line = await _get_line(line_id)
+    line = await _get_line(line_id, payload)
     if line["type"] != "manual" or line["code"] in MANUAL_INSTANCE_CODES:
         raise HTTPException(status_code=400, detail="This criteria does not accept a manual monthly/weekly value")
     mode = payload.get("entry_mode", line.get("entry_mode") or "monthly")
@@ -990,6 +1027,10 @@ async def brsf_manual_entry(line_id: str, payload: dict = Body(...),
     else:
         line["weekly"] = validate_weekly_entries(line, payload.get("weekly") or [])
     line["entry_mode"] = mode
+    # marks an explicit Admin entry (including an intentional zero) so it stays
+    # distinguishable from a value initialized by automatic generation
+    line["manual_entered_by"] = current_user.get("full_name") or current_user.get("username")
+    line["manual_entered_at"] = _utc_now_iso()
     line = await _save_line(line)
     await _audit(current_user, line, prev, line["final_value"], payload.get("reason"), f"manual:{mode}")
     return line
@@ -999,7 +1040,7 @@ async def brsf_manual_entry(line_id: str, payload: dict = Body(...),
 async def brsf_add_instance(line_id: str, payload: dict = Body(...),
                             current_user: dict = Depends(get_current_user)):
     _require_star_admin(current_user)
-    line = await _get_line(line_id)
+    line = await _get_line(line_id, payload)
     if line["code"] not in MANUAL_INSTANCE_CODES:
         raise HTTPException(status_code=400, detail="This criteria does not accept manual instances")
     value = validate_instance_value(line, payload.get("value"))
@@ -1021,7 +1062,7 @@ async def brsf_add_instance(line_id: str, payload: dict = Body(...),
 async def brsf_edit_instance(line_id: str, instance_id: str, payload: dict = Body(...),
                              current_user: dict = Depends(get_current_user)):
     _require_star_admin(current_user)
-    line = await _get_line(line_id)
+    line = await _get_line(line_id, payload)
     inst = next((i for i in line.get("instances", []) if i["id"] == instance_id), None)
     if not inst:
         raise HTTPException(status_code=404, detail="Instance not found")

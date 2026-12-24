@@ -19,8 +19,8 @@ from openpyxl.utils import get_column_letter
 
 from server import api_router, db, get_current_user, get_ist_now
 from brsf_stars import (
-    CRITERIA, CRITERIA_MAP, _month_bounds, _parse_iso, _require_star_admin, _resolve_final,
-    _week_buckets, compute_system_values, eligible_employees, month_lock,
+    CRITERIA, CRITERIA_MAP, _minutes_to_hhmm, _month_bounds, _parse_iso, _require_star_admin,
+    _resolve_final, _week_buckets, compute_system_values, eligible_employees, month_lock,
 )
 import brsf_v2 as v2
 import brsf_v2_leave as v2leave
@@ -191,6 +191,118 @@ def _deductions(lines: dict, findings: Optional[dict] = None) -> dict:
             "late_dates": late_dates}
 
 
+# ------------------------------------------------- six-week month handling
+def _is_partial(bucket: dict, full_days: int) -> bool:
+    return len(bucket.get("days") or []) < full_days
+
+
+def _merge_research_children(children: list, w_first: int, w_last: int, label: str) -> list:
+    """Combine the first and last partial weeks into ONE weekly record using
+    total valid minutes / total valid attended days (never an average of
+    averages)."""
+    first = next((c for c in children if c.get("week") == w_first), None)
+    last = next((c for c in children if c.get("week") == w_last), None)
+    if first is None and last is None:
+        return children
+    parts = [c for c in (first, last) if c is not None]
+    days = sum(int(c.get("eligible_days") or 0) for c in parts)
+    minutes = 0
+    for c in parts:
+        if c.get("total_minutes") is not None:
+            minutes += float(c["total_minutes"])
+        elif c.get("avg_minutes") is not None and c.get("eligible_days"):
+            minutes += float(c["avg_minutes"]) * int(c["eligible_days"])
+    avg = round(minutes / days, 2) if days else None
+    base = first or last
+    combined = {
+        **base,
+        "week": w_first,
+        "start": (first or last).get("start"),
+        "end": (last or first).get("end"),
+        "eligible_days": days,
+        "total_minutes": minutes,
+        "avg_minutes": avg,
+        "avg_hhmm": _minutes_to_hhmm(avg) if avg is not None else None,
+        "combined": True,
+        "combined_from": [{"week": c.get("week"), "start": c.get("start"), "end": c.get("end"),
+                           "eligible_days": c.get("eligible_days"),
+                           "avg_minutes": c.get("avg_minutes")} for c in parts],
+        "label": label,
+    }
+    rest = [c for c in children if c.get("week") not in (w_first, w_last)]
+    return [combined] + sorted(rest, key=lambda c: c.get("week") or 0)
+
+
+def _merge_weekly_entries(entries: list, w_first: int, w_last: int, starts: dict,
+                          label: str, review: list, criterion: str) -> list:
+    """One combined weekly assessment for the first and last partial weeks."""
+    first = [w for w in entries if w.get("week") == w_first]
+    last = [w for w in entries if w.get("week") == w_last]
+    if not first and not last:
+        return entries
+    f_val = max([float(w.get("value") or 0) for w in first], default=0.0)
+    l_val = max([float(w.get("value") or 0) for w in last], default=0.0)
+    if first and last and f_val != l_val:
+        review.append(f"{criterion}: week {w_first} and week {w_last} are combined but hold "
+                      f"different manual decisions ({f_val:g} and {l_val:g}) — Admin review required")
+    combined = {**(first[0] if first else last[0]), "week": w_first,
+                "start": starts.get(w_first), "end": starts.get(f"{w_last}:end"),
+                "value": max(f_val, l_val), "combined": True, "label": label}
+    rest = [w for w in entries if w.get("week") not in (w_first, w_last)]
+    return [combined] + sorted(rest, key=lambda w: w.get("week") or 0)
+
+
+def _combine_six_weeks(buckets: list, lines: dict, review: list):
+    """V2 only. Six original review weeks with partial first and last weeks are
+    mapped to five effective calculation weeks: original W1 + W6 become
+    effective week 1 and the existing five-week calculation is used.
+
+    The original V1 calendar and the stored weekly records are never changed —
+    the mapping lives inside this calculation layer and keeps the original week
+    references for tracking and audit.
+    """
+    if len(buckets) != 6:
+        return buckets, lines, None
+    full_days = max(len(b.get("days") or []) for b in buckets)
+    first, last = buckets[0], buckets[-1]
+    if not (_is_partial(first, full_days) and _is_partial(last, full_days)):
+        return buckets, lines, None
+    w_first, w_last = first["week"], last["week"]
+    label = f"Week {w_first} (Combined — Week {w_first} & Week {w_last})"
+    combined_days = list(first.get("days") or []) + list(last.get("days") or [])
+    eff = [{**first, "week": w_first, "start": first["start"], "end": last["end"],
+            "days": combined_days, "combined": True, "label": label,
+            "combined_from": [{"week": b["week"], "start": b["start"], "end": b["end"],
+                               "days": len(b.get("days") or [])} for b in (first, last)]}]
+    eff += [{**b} for b in buckets[1:-1]]
+    starts = {w_first: first["start"], f"{w_last}:end": last["end"]}
+
+    merged = dict(lines)
+    for code in ("P05", "N04"):
+        line = lines.get(code)
+        if line and line.get("system_children"):
+            merged[code] = {**line,
+                            "system_children": _merge_research_children(
+                                line["system_children"], w_first, w_last, label)}
+    for code, name in (("P04", "Learning"), ("P02", "Performance")):
+        line = lines.get(code)
+        if line and line.get("weekly"):
+            merged[code] = {**line,
+                            "weekly": _merge_weekly_entries(line["weekly"], w_first, w_last,
+                                                            starts, label, review, name)}
+    mapping = {
+        "original_weeks": [{"week": b["week"], "start": b["start"], "end": b["end"],
+                            "days": len(b.get("days") or [])} for b in buckets],
+        "effective_weeks": len(eff),
+        "combined_week": {"effective_week": w_first, "label": label,
+                          "dates": sorted(d.isoformat() for d in combined_days),
+                          "from_weeks": [w_first, w_last]},
+    }
+    review.append(f"Original week {w_first} and week {w_last} are partial and were combined into "
+                  f"one effective calculation week (5 effective weeks)")
+    return eff, merged, mapping
+
+
 async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
                      use_snapshot: bool = True) -> dict:
     """Full V2 result for one employee/month. Pure read — never writes.
@@ -209,12 +321,12 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
     m_start, m_end = _month_bounds(month)
     conf = _parse_iso(emp.get("confirmation_date"))
     win_start = max(m_start, conf) if conf else m_start
-    buckets = _week_buckets(win_start, m_end)
+    original_buckets = _week_buckets(win_start, m_end)
+    lines = await _lines_for(emp, month)
+    buckets, lines, six_week_map = _combine_six_weeks(original_buckets, lines, review)
     W = v2.available_weeks(buckets)
     if v2.w_needs_review(W):
         review.append(f"{W} review week(s) derived for this month — configuration needs review")
-
-    lines = await _lines_for(emp, month)
     attendance_line = lines.get("P01") or {}
     attendance_star = v2.ATTENDANCE_STARS if float(attendance_line.get("final_value") or 0) > 0 else 0
 
@@ -309,7 +421,10 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
                                              "employee_status", "confirmation_date",
                                              "date_of_joining", "inactive_date")},
         "month": month, "version": v2.version_for_month(month),
+        "six_week_mapping": six_week_map,
         "weeks": [{"week": b["week"], "start": b["start"], "end": b["end"],
+                   "label": b.get("label"), "combined": bool(b.get("combined")),
+                   "combined_from": b.get("combined_from"),
                    "working_days": len(b["days"])} for b in buckets],
         "W": W, "attendance_star": attendance_star,
         "learning_weeks": L, "performance_weeks": P,

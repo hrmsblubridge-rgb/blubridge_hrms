@@ -699,7 +699,7 @@ const OverrideDialog = ({ line, onClose, onSaved, headers }) => {
     if (err) { toast.error(err); return; }
     setSaving(true);
     try {
-      const res = await axios.put(`${API}/brsf/stars/${line.id}/override`, { value: Number(value), reason }, { headers });
+      const res = await axios.put(`${API}/brsf/stars/${line.id}/override`, { value: Number(value), reason, employee_id: line.employee_id, month: `${String(line.year).padStart(4, '0')}-${String(line.month).padStart(2, '0')}`, code: line.code }, { headers });
       onSaved(res.data);
       toast.success(`${line.code} override saved`);
       onClose();
@@ -778,8 +778,8 @@ const ManualDialog = ({ line, weeks, onClose, onSaved, headers }) => {
     setSaving(true);
     try {
       const payload = mode === 'monthly'
-        ? { entry_mode: 'monthly', monthly_value: Number(monthlyValue), reason }
-        : { entry_mode: 'weekly', weekly: weekly.map((w) => ({ week: w.week, start: w.start, end: w.end, value: Number(w.value) || 0 })), reason };
+        ? { entry_mode: 'monthly', monthly_value: Number(monthlyValue), reason, employee_id: line.employee_id, month: `${String(line.year).padStart(4, '0')}-${String(line.month).padStart(2, '0')}`, code: line.code }
+        : { entry_mode: 'weekly', weekly: weekly.map((w) => ({ week: w.week, start: w.start, end: w.end, value: Number(w.value) || 0 })), reason, employee_id: line.employee_id, month: `${String(line.year).padStart(4, '0')}-${String(line.month).padStart(2, '0')}`, code: line.code };
       const res = await axios.put(`${API}/brsf/stars/${line.id}/manual`, payload, { headers });
       onSaved(res.data);
       toast.success(`${line.code} updated`);
@@ -865,7 +865,7 @@ const ChildOverrideDialog = ({ line, child, onClose, onSaved, headers }) => {
     setSaving(true);
     try {
       const res = await axios.put(`${API}/brsf/stars/${line.id}/child-override`,
-        { key: child.key, value: Number(value), note }, { headers });
+        { key: child.key, value: Number(value), note, employee_id: line.employee_id, month: `${String(line.year).padStart(4, '0')}-${String(line.month).padStart(2, '0')}`, code: line.code }, { headers });
       onSaved(res.data);
       toast.success(`${line.code} · ${label} updated`);
       onClose();
@@ -948,7 +948,7 @@ const InstanceDialog = ({ line, instance, onClose, onSaved, headers }) => {
   const save = async () => {
     setSaving(true);
     try {
-      const body = { ...form, value: fixedValue };
+      const body = { ...form, value: fixedValue, employee_id: line.employee_id, month: `${String(line.year).padStart(4, '0')}-${String(line.month).padStart(2, '0')}`, code: line.code };
       const res = instance
         ? await axios.put(`${API}/brsf/stars/${line.id}/instances/${instance.id}`, body, { headers })
         : await axios.post(`${API}/brsf/stars/${line.id}/instances`, body, { headers });

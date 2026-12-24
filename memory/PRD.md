@@ -15,6 +15,68 @@
 
 
 
+## 🆕 2026-12-24 — Star Reward V2: six-week month combination + Ownership initialization
+Two scoped enhancements only. No redesign, no new tab, no Excel change, nothing deployed.
+
+**1. Six-week months (V2 calculation layer only)**
+`brsf_v2_api._combine_six_weeks()` maps original week 1 + week 6 into ONE effective week when the
+existing V1 grouping yields six weeks whose first and last weeks are partial, then runs the existing
+V2 five-week calculation. The V1 calendar engine, its stored weekly records and the four- and
+five-week paths are untouched; the original six week references and their dates are kept in
+`six_week_mapping` for audit and shown as "Week 1 (Combined — Week 1 & Week 6)".
+  * Research: combined total valid minutes / combined valid attended days (never an average of
+    averages), one tier for the combined week, thresholds unchanged (10:00 → 1, 10:30 → 2, 11:00 → 3).
+  * Learning / Performance: the two partial weeks count as one weekly assessment (max 4 / 3);
+    differing manual decisions raise an Admin-review note instead of silently replacing either.
+  * N04 short-research: one deduction for the combined week; all date- and event-based negatives stay
+    independent.
+  * `Configuration Review Required` now applies only to genuinely unsupported groupings.
+  Verified months: 2027-05, 2028-01, 2028-07, 2029-12 — each has a 1-day W1 and a 1-day W6
+  (e.g. 2027-05-01 + 2027-05-31) and now produces 5 effective weeks with no date lost, duplicated or
+  borrowed from another month.
+
+**2. Ownership (P07)**
+Existing criterion reused. Authorized generation (`/brsf/recalculate`, finalize, historical apply)
+initializes it at 0 per employee and V2 month; manual values 0–4 (whole numbers only) are protected
+across repeated and concurrent regeneration; an explicit Admin zero is distinguishable from an
+initialized zero through the new `manual_entered_by` / `manual_entered_at` fields plus the audit trail;
+no carry-forward between months; V1 months never contain it.
+
+**3. Read-only operations no longer write** — `GET /brsf/stars` now calls `sync_lines(read_only=True)`,
+so opening a month, selecting an employee, refreshing or previewing creates nothing (lines display with
+`transient: true` and `generated: false`). Authorized saves create the line on the spot: the three save
+endpoints accept `employee_id`, `month` and `code` as context, and a child-override save refreshes the
+automated children first.
+
+**EMP022 / October 2026 zero Ownership record** — investigated read-only: `created_at == updated_at`
+(16:37:26 UTC), no `changed_by`, no `manual_entered_by`, and the BRSF audit collection is empty, so it
+was created by the old read-only view path, not by generation or manual entry. The record was left
+untouched; the path that created it is now closed.
+
+**Files**: `backend/brsf_v2_api.py`, `backend/brsf_stars.py`,
+`frontend/src/components/brsf/BrsfFramework.jsx` (save payload context only). No schema migration; two
+additive fields on existing star lines. No Excel code touched.
+
+**Tests executed (isolated hrms_starv2_test, dropped afterwards)**: `tests/test_six_week_ownership.py`
+50/50 (six-week detection, mapping, combined research maths incl. the 2 d / 20 h + 3 d / 33 h → 10:36
+example, Learning/Performance combination and conflict review, thresholds, missing-data safety, full
+₹66,000 month → 67 stars / ₹13,200 = 9,240 + 3,960, 67 stars without two verified extra days → ₹12,000,
+one combined N04 deduction, Ownership initialization / protection / concurrency / no carry-forward /
+V1 exclusion / read-only non-creation). Regression all green: `run_final_acceptance.sh` 96/96,
+`test_final_calendar_money.py` 60/60, `test_final_validity_snapshot.py` 22/22,
+`test_final_salary_import.py` 12/12, `test_v2_leave_engine.py` 32/32, `run_starv2_phase2_api.sh` 34/34,
+`run_starv2_phase2_api2.sh` 34/34, `run_starv2_v1_regression.sh` 13/13, `test_brsf_v2_math.py` ALL PASS.
+Browser: Ownership manual dialog (0–4 rule text, +5 rejected with the existing error toast, +3 saved,
+value retained after Auto Calculate).
+
+**Defect found and fixed during this round**: after the read-only change, a child-override save could
+404 against stale stored children — the authorized save now refreshes them first (retested, 96/96).
+
+**Production**: not modified. Live re-verified — 175 employees, 2,279 star lines (unchanged), 1 P07 row
+(the pre-existing EMP022 zero), 0 salary records, all V2 collections empty, `star_reward` employee
+visibility OFF, 1,422 leaves, 13,362 attendance rows, 139 users.
+
+
 ## 🆕 2026-12-24 — Star Reward V2 FINAL ACCEPTANCE round (no production deployment)
 Verification-and-defect-correction round over Phase 1 + Phase 2. No feature was added or redesigned.
 
