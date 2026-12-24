@@ -1080,8 +1080,15 @@ async def brsf_finalize(payload: dict = Body(...), current_user: dict = Depends(
                   "employee_count": len(emps)},
          "$push": {"history": {"action": "finalize", "by": by, "at": now, "note": note}}},
         upsert=True)
-    return {"success": True, "finalized": await month_lock(month),
-            "message": f"{MONTH_LABELS[mon - 1]} {year} finalized for {len(emps)} employee(s)."}
+    snapshot = {}
+    from brsf_v2 import is_v2
+    if is_v2(month):
+        from brsf_v2_api import snapshot_month
+        snapshot = await snapshot_month(month, current_user)
+    return {"success": True, "finalized": await month_lock(month), "v2_snapshot": snapshot,
+            "message": f"{MONTH_LABELS[mon - 1]} {year} finalized for {len(emps)} employee(s)."
+                       + (f" V2 results snapshotted for {snapshot.get('snapshots', 0)} employee(s)."
+                          if snapshot else "")}
 
 
 @api_router.post("/brsf/reopen")
@@ -1102,6 +1109,12 @@ async def brsf_reopen(payload: dict = Body(...), current_user: dict = Depends(ge
         {"year": int(month[:4]), "month": int(month[5:7])},
         {"$set": {"finalized": False, "reopened_by": by, "reopened_at": now, "reopen_reason": reason},
          "$push": {"history": {"action": "reopen", "by": by, "at": now, "note": reason}}})
+    # a reopened month is editable again, so the derived V2 snapshot is released
+    await db.brsf_v2_results.update_many(
+        {"month": month, "finalized": True},
+        {"$set": {"finalized": False, "released_at": now, "released_by": by}})
+    await db.brsf_v2_month_status.update_one(
+        {"month": month}, {"$set": {"monetary_approved": False, "released_at": now}})
     return {"success": True, "message": f"{MONTH_LABELS[int(month[5:7]) - 1]} {month[:4]} reopened."}
 
 

@@ -139,9 +139,12 @@ def parent_bounds(line: dict) -> dict:
         lo, hi = ranges[code]
         return {"allowed": None, "min": lo, "max": hi}
     # instance-driven: bounded by number of qualifying children × per-instance star
-    span = _child_count(line) * PER_INSTANCE_MAGNITUDE.get(code, 1)
+    step = PER_INSTANCE_MAGNITUDE.get(code, 1)
+    span = _child_count(line) * step
+    # V2: a fixed per-event penalty can only be applied whole (e.g. -4, -8 — never -3)
     return {"allowed": None, "min": 0 if sign > 0 else -span,
-            "max": span if sign > 0 else 0}
+            "max": span if sign > 0 else 0,
+            "step": step if (step > 1 and _is_v2(line)) else 1}
 
 
 def child_limits(line: dict) -> dict:
@@ -197,6 +200,10 @@ def validate_override(line: dict, raw) -> int:
         n = _child_count(line)
         _bad(f"{line['name']} allows {b['min']} to {b['max']} star(s) this month — "
              f"{n} qualifying record(s) × {PER_INSTANCE_MAGNITUDE.get(code, 1)} star.")
+    step = b.get("step", 1)
+    if step > 1 and value % step:
+        _bad(f"{line['name']} carries a fixed {-step} stars per verified record — "
+             f"{value} is not a whole multiple.")
     return value
 
 
@@ -264,6 +271,8 @@ def line_violation(line: dict):
     ov = line.get("override_value")
     if ov is not None:
         bad = (ov not in b["allowed"]) if b["allowed"] is not None else (ov < b["min"] or ov > b["max"])
+        if not bad and b.get("step", 1) > 1 and int(round(ov)) % b["step"]:
+            bad = True
         if bad or abs(ov - round(ov)) > 1e-9:
             problems.append(f"Override {ov:+g} is outside the allowed range for {code}.")
     if line["type"] == "manual" and code not in FIXED_INSTANCE_STAR:

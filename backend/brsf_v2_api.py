@@ -6,23 +6,27 @@ truth; this module re-weights them with the V2 rules, normalizes once, scores,
 and applies the salary cap. Read endpoints never mutate stored stars.
 """
 import io
+import uuid
 from calendar import monthrange
-from datetime import date
+from datetime import date, datetime
 from typing import Optional
 
-from fastapi import Depends, HTTPException
+from fastapi import Body, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from server import api_router, db, get_current_user
+from server import api_router, db, get_current_user, get_ist_now
 from brsf_stars import (
     CRITERIA, CRITERIA_MAP, _month_bounds, _parse_iso, _require_star_admin, _resolve_final,
     _week_buckets, compute_system_values, eligible_employees, month_lock,
 )
 import brsf_v2 as v2
+import brsf_v2_leave as v2leave
 from brsf_salary import applicable_salary
+
+V2_FINDING_CODES = {"N01": "n01", "N02": "n02", "N05": "n05"}
 
 DEDUCTION_CODES = ["N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08", "N09"]
 FLAG_CODES = {"N03", "N06", "N07", "N08"}
@@ -122,16 +126,36 @@ def _emergency_equivalent(lines: dict) -> float:
     return round(sum(float(c.get("equivalent") or 0) for c in (n03.get("system_children") or [])), 2)
 
 
-def _deductions(lines: dict) -> dict:
+def _findings_value(line: dict, findings: list) -> tuple:
+    """V2 finding total for one criterion, honouring per-event child overrides."""
+    overrides = line.get("child_overrides") or {}
+    total, applied = 0, []
+    for f in findings:
+        ov = overrides.get(f["key"])
+        if ov is not None and ov.get("value") is not None:
+            value = float(ov["value"])
+            source = "override"
+        else:
+            value = float(f["value"])
+            source = "system"
+        total += value
+        applied.append({**f, "final": value, "source": source})
+    return total, applied
+
+
+def _deductions(lines: dict, findings: Optional[dict] = None) -> dict:
     """Each verified finding once, as a magnitude. Overrides (original -d or 0)
     are honoured. N03 uses the V2 trigger: emergency cases + counted late dates > 2."""
     rows, total = [], 0
     late_dates = _late_count(lines)
+    detail: dict = {}
     for code in DEDUCTION_CODES:
         line = lines.get(code)
         if not line:
             continue
         value = float(line.get("final_value") or 0)
+        if findings is not None and code in V2_FINDING_CODES and line.get("override_value") is None:
+            value, detail[code] = _findings_value(line, findings[V2_FINDING_CODES[code]])
         if code == "N04" and line.get("override_value") is None:
             # V2: a week with no valid research record is flagged, never penalised.
             waived = {k for k, ov in (line.get("child_overrides") or {}).items()
@@ -156,17 +180,31 @@ def _deductions(lines: dict) -> dict:
         rows.append({"code": code, "name": CRITERIA_MAP[code][1], "value": -magnitude,
                      "system_value": line.get("system_value"),
                      "override_value": line.get("override_value"),
-                     "events": (len(line.get("instances") or []) if code in ("N07", "N08")
-                                else len([c for c in (line.get("system_children") or [])
-                                          if c.get("value") or c.get("counted")])),
+                     "events": (len(detail[code]) if code in detail else
+                                (len(line.get("instances") or []) if code in ("N07", "N08")
+                                 else len([c for c in (line.get("system_children") or [])
+                                           if c.get("value") or c.get("counted")]))),
+                     "findings": detail.get(code, []),
                      "flag": bool(magnitude) and code in FLAG_CODES})
     return {"rows": rows, "total": total,
             "flags": [r["code"] for r in rows if r["flag"]],
             "late_dates": late_dates}
 
 
-async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None) -> dict:
-    """Full V2 result for one employee/month. Pure read — never writes."""
+async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
+                     use_snapshot: bool = True) -> dict:
+    """Full V2 result for one employee/month. Pure read — never writes.
+
+    A finalized month is served from the stored snapshot so later changes to
+    salary, attendance, leave validity, research hours or team membership can
+    never alter a signed-off result.
+    """
+    if use_snapshot:
+        snap = await db.brsf_v2_results.find_one(
+            {"employee_id": emp["id"], "month": month, "finalized": True},
+            {"_id": 0, "result": 1})
+        if snap and snap.get("result"):
+            return {**snap["result"], "from_snapshot": True}
     review: list = []
     m_start, m_end = _month_bounds(month)
     conf = _parse_iso(emp.get("confirmation_date"))
@@ -190,7 +228,9 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None) -> di
     R = sum(w["award"] for w in research_weekly)
     extra_dates = _extra_dates(lines.get("P06") or {})
     E = len(extra_dates)
-    ded = _deductions(lines)
+    findings = await v2leave.leave_findings(emp, month)
+    review.extend(findings["review"])
+    ded = _deductions(lines, findings)
 
     research_override = None
     p05 = lines.get("P05") or {}
@@ -277,6 +317,7 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None) -> di
         "fallback_reason": rating.get("fallback_reason"),
         "review_action": rating.get("review"),
         "recognition": rec, "money": money_block,
+        "leave_findings": findings,
         "review_flags": review,
         "calculated": not any(l.get("transient") for l in lines.values()),
         "finalized": bool(lock),
@@ -520,7 +561,197 @@ async def historical_preview(month: str, current_user: dict = Depends(get_curren
             "review_flags": new["review_flags"],
             "locked": bool(lock), "has_stored_lines": bool(stored),
         })
+    token = str(uuid.uuid4())
+    await db.brsf_v2_preview.update_one(
+        {"token": token},
+        {"$set": {"token": token, "month": month, "created_dt": datetime.utcnow(),
+                  "created_by": current_user.get("id"),
+                  "scores": {r["employee_id"]: r["new_score"] for r in rows}}},
+        upsert=True)
     return {"month": month, "read_only": True, "finalized": bool(lock), "counts": counts,
-            "rows": rows,
+            "rows": rows, "preview_token": token,
             "note": "Preview only — V2 results are derived from the stored verified achievements. "
                     "No stored star record, override, deletion or finalized month is modified."}
+
+
+# --------------------------------------------------------------- V2 snapshots
+async def snapshot_month(month: str, user: dict) -> dict:
+    """Freeze the derived V2 result of every eligible employee for a finalized
+    month. Called from the existing V1 finalize flow — V1 star lines stay the
+    source of truth, the snapshot only protects the derived V2 outcome."""
+    if not v2.is_v2(month):
+        return {"snapshots": 0, "monetary_complete": None}
+    emps = await eligible_employees(month)
+    now = get_ist_now().isoformat()
+    by = user.get("full_name") or user.get("username")
+    pending = []
+    for e in emps:
+        result = await compute_v2(e, month, use_snapshot=False)
+        if result["money"]["configuration_status"] != "Configured":
+            pending.append(result["employee"].get("custom_employee_id") or e["id"])
+        await db.brsf_v2_results.update_one(
+            {"employee_id": e["id"], "month": month},
+            {"$set": {"employee_id": e["id"], "month": month, "version": "V2",
+                      "result": result, "finalized": True, "finalized_by": by,
+                      "finalized_at": now,
+                      "monetary_finalized": result["money"]["configuration_status"] == "Configured",
+                      "score": result["score"], "rating": result["rating"],
+                      "reward_amount": result["money"]["reward_amount"]}},
+            upsert=True)
+    await db.brsf_v2_month_status.update_one(
+        {"month": month},
+        {"$set": {"month": month, "snapshot_at": now, "snapshot_by": by,
+                  "employee_count": len(emps), "pending_salary": pending,
+                  "monetary_complete": not pending}},
+        upsert=True)
+    return {"snapshots": len(emps), "monetary_complete": not pending, "pending_salary": pending}
+
+
+@api_router.post("/brsf/v2/monetary/approve")
+async def approve_monetary_batch(payload: dict = Body(...),
+                                 current_user: dict = Depends(get_current_user)):
+    """Authorized sign-off of the monetary reward batch. Blocked while any
+    eligible employee has no configured gross salary — a missing salary is never
+    treated as a valid zero reward."""
+    _require_star_admin(current_user)
+    month = str(payload.get("month") or "")
+    _require_v2(month)
+    rows = await _variable_pay_rows(month, "", "", "")
+    pending = [{"employee_id": r["employee"]["id"],
+                "name": r["employee"]["full_name"],
+                "custom_employee_id": r["employee"].get("custom_employee_id")}
+               for r in rows if r["money"]["configuration_status"] != "Configured"]
+    if pending:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{len(pending)} employee(s) have no configured eligible gross salary. "
+                   "Configure the salary or exclude them before approving the reward batch.")
+    if not await month_lock(month):
+        raise HTTPException(status_code=400,
+                            detail="Finalize the month before approving the monetary reward batch")
+    total = round(sum(r["money"]["reward_amount"] or 0 for r in rows), 2)
+    now = get_ist_now().isoformat()
+    by = current_user.get("full_name") or current_user.get("username")
+    await db.brsf_v2_month_status.update_one(
+        {"month": month},
+        {"$set": {"month": month, "monetary_approved": True, "monetary_approved_by": by,
+                  "monetary_approved_at": now, "monetary_total": total,
+                  "monetary_employee_count": len(rows)}},
+        upsert=True)
+    return {"success": True, "month": month, "employees": len(rows), "total_reward": total,
+            "message": f"Monetary reward batch approved for {len(rows)} employee(s)."}
+
+
+@api_router.post("/brsf/v2/historical/apply")
+async def historical_apply(payload: dict = Body(...), current_user: dict = Depends(get_current_user)):
+    """Persist the previewed V2 results after explicit authorized confirmation.
+
+    The original V1 star lines are never rewritten — the approved V2 outcome is
+    recorded separately. Eligible employees that have no star lines yet get the
+    existing V1 generation run for them (automatic criteria only; manual
+    achievements are never fabricated).
+    """
+    _require_star_admin(current_user)
+    month = str(payload.get("month") or "")
+    _require_v2(month)
+    token = str(payload.get("preview_token") or "")
+    if not payload.get("confirm"):
+        raise HTTPException(status_code=400, detail="Explicit confirmation is required")
+    preview = await db.brsf_v2_preview.find_one({"token": token, "month": month}, {"_id": 0})
+    if not preview:
+        raise HTTPException(status_code=400,
+                            detail="Open the historical preview again — no current preview to confirm")
+    if await month_lock(month):
+        raise HTTPException(status_code=400,
+                            detail=f"{month} is finalized. Reopen the month before applying V2 results.")
+
+    from brsf_stars import sync_lines
+    emps = await eligible_employees(month)
+    now = get_ist_now().isoformat()
+    by = current_user.get("full_name") or current_user.get("username")
+    year, mon = _month_key(month)
+    applied, generated, skipped, stale = 0, 0, [], []
+    for e in emps:
+        expected = (preview.get("scores") or {}).get(e["id"])
+        has_lines = await db.brsf_star_lines.count_documents(
+            {"employee_id": e["id"], "year": year, "month": mon}, limit=1)
+        if not has_lines:
+            await sync_lines(e, month)
+            generated += 1
+        result = await compute_v2(e, month, use_snapshot=False)
+        if expected is not None and expected != result["score"]:
+            stale.append({"employee_id": e["id"], "name": e.get("full_name"),
+                          "preview_score": expected, "current_score": result["score"]})
+            continue
+        existing = await db.brsf_v2_results.find_one({"employee_id": e["id"], "month": month},
+                                                    {"_id": 0, "finalized": 1})
+        if existing and existing.get("finalized"):
+            skipped.append(e["id"])
+            continue
+        await db.brsf_v2_results.update_one(
+            {"employee_id": e["id"], "month": month},
+            {"$set": {"employee_id": e["id"], "month": month, "version": "V2", "result": result,
+                      "finalized": False, "applied": True, "applied_by": by, "applied_at": now,
+                      "score": result["score"], "rating": result["rating"],
+                      "reward_amount": result["money"]["reward_amount"]},
+             "$push": {"history": {"action": "historical_apply", "by": by, "at": now,
+                                   "score": result["score"]}}},
+            upsert=True)
+        applied += 1
+    await db.brsf_v2_preview.delete_one({"token": token})
+    await db.brsf_v2_audit.insert_one({
+        "id": str(uuid.uuid4()), "month": month, "action": "historical_apply",
+        "applied": applied, "generated_lines": generated, "skipped_finalized": len(skipped),
+        "stale": stale, "by": by, "by_id": current_user.get("id"), "at": now})
+    return {"success": True, "month": month, "applied": applied,
+            "generated_star_lines": generated, "skipped_finalized": len(skipped),
+            "stale": stale,
+            "message": (f"V2 results recorded for {applied} employee(s)."
+                        + (f" {len(stale)} record(s) changed since the preview and were skipped."
+                           if stale else ""))}
+
+
+# --------------------------------------------------------------- employee view
+@api_router.get("/employee/star-rewards/v2")
+async def employee_v2_view(month: str, current_user: dict = Depends(get_current_user)):
+    """An employee's own V2 stars. No salary, cap, payout amount or monetary
+    distribution is ever returned, and no other employee's record is reachable."""
+    emp = await db.employees.find_one({"id": current_user.get("employee_id")}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee profile not found")
+    _require_v2(month)
+    if not any(e["id"] == emp["id"] for e in await eligible_employees(month)):
+        raise HTTPException(status_code=400,
+                            detail="You are not eligible for star rewards in this month")
+    r = await compute_v2(emp, month)
+    b = r["breakdown"]
+    return {
+        "month": month, "version": r["version"], "W": r["W"],
+        "employee": {"full_name": emp.get("full_name"),
+                     "custom_employee_id": emp.get("custom_employee_id") or emp.get("emp_id"),
+                     "team": emp.get("team")},
+        "attendance_star": r["attendance_star"], "learning_weeks": r["learning_weeks"],
+        "payable_learning": b.get("payable_learning"),
+        "performance_weeks": r["performance_weeks"],
+        "payable_performance": b.get("payable_performance"),
+        "innovation": r["innovation"], "ownership": r["ownership"],
+        "research_weekly": [{"week": w["week"], "start": w["start"], "end": w["end"],
+                             "avg_hhmm": w["avg_hhmm"], "award": w["award"]}
+                            for w in r["research_weekly"]],
+        "R": r["R"], "payable_research": b.get("payable_research"),
+        "extra_days": r["extra_days"], "payable_extra_effort": b.get("payable_extra_effort"),
+        "deductions": [{"code": d["code"], "name": d["name"], "value": d["value"]}
+                       for d in r["deductions"] if d["value"]],
+        "deduction_total": r["deduction_total"], "score": r["score"],
+        "rating": r["rating"], "level": r["level"],
+        "recognition": r["recognition"], "unsafe_flags": r["unsafe_flags"],
+        "finalized": r["finalized"],
+    }
+
+
+async def ensure_v2_indexes():
+    await db.brsf_v2_results.create_index([("employee_id", 1), ("month", 1)],
+                                          unique=True, name="brsf_v2_result_unique")
+    await db.brsf_v2_month_status.create_index("month", unique=True, name="brsf_v2_month_unique")
+    await db.brsf_v2_preview.create_index("created_dt", name="brsf_v2_preview_ttl",
+                                          expireAfterSeconds=6 * 3600)

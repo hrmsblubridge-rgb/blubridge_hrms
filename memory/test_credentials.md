@@ -133,3 +133,14 @@ with `POLICY_ACK_ENFORCEMENT_ENABLED="true"`. Seeded accounts (seed: `/app/backe
 - `partial` / `Test@1234` — PT002, 1 pending
 - `noneacked` / `Test@1234` — PT003, 3 pending
 - `nopolicy` / `Test@1234` — PT004, Support Staff
+
+## Star Reward V2 — isolated test DB (hrms_starv2_test, preview only)
+Seeded by `backend/tests/seed_starv2_test.py` + `seed_starv2_phase2.py` + `seed_starv2_feb.py`
+(run only while `backend/.env` points at `mongodb://localhost:27017` / `hrms_starv2_test`).
+- **Admin**: `admin` / `HrAdmin@2109` (role hr)
+- **Employee (SR001, Research Unit, Alpha team)**: `sr001` / `Employee@2109`
+  (policy acknowledgements pre-seeded so module-visibility behaviour can be tested)
+- Dummy employees: SR001 Perfect Eleven, SR002 Ten Thirty, SR003 Pending Salary, SR004 Mixed Weeks,
+  SR005 Flag History (Unsafe Flag escalations), FEB0/FEB1/FEB2 (February 2027 W=4 financial test),
+  NOLINE (eligible employee with no star lines).
+- V2 reward months in the test data: 2026-10, 2026-11 (main), 2026-12, 2027-01, 2027-02.

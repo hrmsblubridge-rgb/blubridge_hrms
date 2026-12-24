@@ -36,6 +36,7 @@ export const VariablePayTab = ({ month, authHeaders }) => {
   const [sortDir, setSortDir] = useState('asc');
   const [detail, setDetail] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [applying, setApplying] = useState(false);
 
   const toggleSort = (field) => {
     setSortDir((prev) => (sortBy === field && prev === 'asc' ? 'desc' : 'asc'));
@@ -86,6 +87,20 @@ export const VariablePayTab = ({ month, authHeaders }) => {
       document.body.appendChild(a); a.click(); a.remove(); window.URL.revokeObjectURL(url);
       toast.success('Excel downloaded');
     } catch { toast.error('Download failed'); }
+  };
+
+  const applyHistorical = async () => {
+    if (!window.confirm(`Record the proposed V2 results for ${preview.month}? Existing V1 records stay unchanged.`)) return;
+    setApplying(true);
+    try {
+      const r = await axios.post(`${API}/brsf/v2/historical/apply`, {
+        month: preview.month, preview_token: preview.preview_token, confirm: true,
+      }, { headers: authHeaders });
+      toast.success(r.data.message);
+      setPreview(null);
+      load();
+    } catch (e) { toast.error(e?.response?.data?.detail || 'Could not apply the V2 results'); }
+    setApplying(false);
   };
 
   const s = data.summary || {};
@@ -293,6 +308,29 @@ export const VariablePayTab = ({ month, authHeaders }) => {
                   </TableBody>
                 </Table>
               </div>
+              {(detail.leave_findings?.n01 || []).length > 0 && (
+                <div>
+                  <h4 className="font-semibold text-slate-800 mb-1 text-sm">Leave Evidence (V2 timing &amp; validity)</h4>
+                  <Table>
+                    <TableHeader><TableRow>
+                      <TableHead>Date</TableHead><TableHead>Type / Split</TableHead><TableHead>Applied (IST)</TableHead>
+                      <TableHead>Leave Validity</TableHead><TableHead>Outcome</TableHead><TableHead>Reason</TableHead>
+                    </TableRow></TableHeader>
+                    <TableBody>
+                      {detail.leave_findings.n01.map((f) => (
+                        <TableRow key={f.key} data-testid={`vp-leave-${f.leave_id}`}>
+                          <TableCell className="text-xs">{f.date}</TableCell>
+                          <TableCell className="text-xs">{f.leave_type} · {f.split}</TableCell>
+                          <TableCell className="text-xs">{f.applied_at ? f.applied_at.replace('T', ' ').slice(0, 16) : 'No record'}</TableCell>
+                          <TableCell className="text-xs capitalize">{f.leave_validity || 'Not set'}</TableCell>
+                          <TableCell className="text-xs font-semibold">{f.value === 0 ? (f.exemption ? 'Exempt' : 'No deduction') : f.value}</TableCell>
+                          <TableCell className="text-xs text-slate-600">{f.reason}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
               <div>
                 <h4 className="font-semibold text-slate-800 mb-1 text-sm">Deductions</h4>
                 <Table>
@@ -360,6 +398,15 @@ export const VariablePayTab = ({ month, authHeaders }) => {
                   ))}
                 </TableBody>
               </Table>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                <p className="text-xs text-slate-600 max-w-2xl">
+                  Confirming records the proposed V2 result for this month separately. Original V1 star
+                  lines, manual overrides, deletions and finalized months are never rewritten.
+                </p>
+                <Button size="sm" disabled={applying || preview.finalized} onClick={applyHistorical} data-testid="vp-apply-historical-btn">
+                  {applying ? 'Applying…' : preview.finalized ? 'Month finalized — protected' : 'Confirm & record V2 results'}
+                </Button>
+              </div>
             </>
           )}
         </DialogContent>

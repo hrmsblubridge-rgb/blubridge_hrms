@@ -20,6 +20,12 @@ const EmployeeStarReward = () => {
   const [data, setData] = useState(null);
   const [monthly, setMonthly] = useState(null);
   const [expandedMonth, setExpandedMonth] = useState(null);
+  const [v2, setV2] = useState(null);
+  const v2Month = (() => {
+    const d = new Date();
+    d.setMonth(d.getMonth() - 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  })();
 
   useEffect(() => {
     let cancelled = false;
@@ -36,6 +42,12 @@ const EmployeeStarReward = () => {
             if (!cancelled) setMonthly(mres.data);
           } catch (_e) { /* monthly is optional */ }
         }
+        try {
+          const vres = await axios.get(`${API}/employee/star-rewards/v2`, {
+            headers: H, params: { month: v2Month },
+          });
+          if (!cancelled) setV2(vres.data);
+        } catch (_e) { /* V2 applies only from October 2026 and to eligible employees */ }
       } catch (err) {
         toast.error(err?.response?.data?.detail || 'Failed to load rewards');
       } finally {
@@ -60,6 +72,43 @@ const EmployeeStarReward = () => {
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6" data-testid="employee-star-reward-page">
+        {v2 && (
+          <Card className="p-5 border-slate-200" data-testid="employee-v2-card">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-800">Star Reward {v2.version} — {v2.month}</h2>
+                <p className="text-xs text-slate-500">{v2.W} review week(s) · {v2.level}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-700 bg-slate-100 rounded px-2 py-1" data-testid="employee-v2-score">
+                  Score {v2.score}
+                </span>
+                <span className="text-xs font-semibold text-amber-700 bg-amber-100 rounded px-2 py-1" data-testid="employee-v2-recognition">
+                  Recognition {v2.recognition?.individual_recognition}
+                </span>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div><div className="text-slate-500">Full Attendance</div><div className="font-semibold text-slate-800">+{v2.attendance_star}</div></div>
+              <div><div className="text-slate-500">Learning</div><div className="font-semibold text-slate-800">{v2.learning_weeks} wk → +{v2.payable_learning}</div></div>
+              <div><div className="text-slate-500">Performance</div><div className="font-semibold text-slate-800">{v2.performance_weeks} wk → +{v2.payable_performance}</div></div>
+              <div><div className="text-slate-500">Research</div><div className="font-semibold text-slate-800">{v2.R} → +{v2.payable_research}</div></div>
+              <div><div className="text-slate-500">Innovation</div><div className="font-semibold text-slate-800">+{v2.innovation}</div></div>
+              <div><div className="text-slate-500">Ownership</div><div className="font-semibold text-slate-800">+{v2.ownership}</div></div>
+              <div><div className="text-slate-500">Extra Effort</div><div className="font-semibold text-slate-800">{v2.extra_days} → +{v2.payable_extra_effort}</div></div>
+              <div><div className="text-slate-500">Deductions</div><div className="font-semibold text-slate-800">{v2.deduction_total}</div></div>
+            </div>
+            {v2.deductions?.length > 0 && (
+              <div className="mt-3 text-xs text-slate-600" data-testid="employee-v2-deductions">
+                {v2.deductions.map((d) => `${d.name} (${d.value})`).join(' · ')}
+              </div>
+            )}
+            <p className="mt-3 text-[11px] text-slate-400">
+              Stars only — reward amounts are handled by HR.
+            </p>
+          </Card>
+        )}
+
         {/* Header — celebratory hero */}
         <div
           className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#063c88] via-[#0a5cba] to-[#1e88e5] p-6 sm:p-8 text-white shadow-lg"

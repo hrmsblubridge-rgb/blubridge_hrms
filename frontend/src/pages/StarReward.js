@@ -16,6 +16,7 @@ import { MonthPicker } from '../components/ui/month-picker';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { GrossSalaryTab } from '../components/GrossSalaryTab';
 import { VariablePayTab } from '../components/VariablePayTab';
+import { StarAwardsTab } from '../components/StarAwardsTab';
 import { PageSizeSelector } from '../components/PageSizeSelector';
 import BrsfFramework from '../components/brsf/BrsfFramework';
 import BrsfOverallStar from '../components/brsf/BrsfOverallStar';
@@ -666,6 +667,9 @@ const StarReward = () => {
             <TabsTrigger value="variable-pay" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-6" data-testid="tab-variable-pay">
               <Wallet className="w-4 h-4 mr-2" /> Variable Pay
             </TabsTrigger>
+            <TabsTrigger value="awards" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-6" data-testid="tab-awards">
+              <Award className="w-4 h-4 mr-2" /> Awards &amp; Alerts
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="employees" className="mt-4">
@@ -678,6 +682,10 @@ const StarReward = () => {
 
           <TabsContent value="variable-pay" className="mt-4">
             <VariablePayTab month={filters.month} authHeaders={getAuthHeaders()} />
+          </TabsContent>
+
+          <TabsContent value="awards" className="mt-4">
+            <StarAwardsTab month={filters.month} authHeaders={getAuthHeaders()} />
           </TabsContent>
 
           <TabsContent value="teams" className="mt-4">
