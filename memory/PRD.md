@@ -15,6 +15,53 @@
 
 
 
+## 🆕 2026-12-24 — Mandatory ONE-TIME policy acknowledgement enforcement (turned ON in preview)
+The enforcement layer already existed (`backend/policy_compliance.py`, `components/PolicyGate.js`) but was
+disabled. This change makes it satisfy the one-time rule and switches it on for the PREVIEW environment only.
+
+**Backend** (`backend/policy_compliance.py`, surgical):
+- `current_ack_lookup()`: a legacy `policy_acknowledgements` row now SATISFIES the current version while that
+  version is the `legacy_baseline` (created by `startup_sync` when versioning turned on). A fresh ack is required
+  only after an admin publishes a new version (`current_version_source == "admin_publish"`) or a code deploy
+  changes the version label. Historical rows are never deleted, re-dated or duplicated.
+- Policies now carry `current_version_source` (set in `startup_sync` and `publish`) so the check is one field read.
+- `enforce()`: Admin / HR Admin (ALL_ADMIN_ROLES) are fully exempt; the old manager-allowlist branch is gone.
+  A failed policy lookup fails OPEN (request allowed, audited as `policy_ack_lookup_failed`, never cached as
+  "all acknowledged") so a DB error can never lock an employee out.
+- `/api/policy-compliance/status` reports `exempt: true` for admins and `lookup_failed: true` instead of a
+  false "0 pending" when the lookup breaks.
+- Employee allowlist during restriction: auth/session, policies list + view + acknowledge, compliance status,
+  employee dashboard (+weekly hours, birthdays), module visibility, **employee avatars**, **warnings/me**,
+  **employee profile**, employee-profile documents, onboarding status/upload, document secure-url/view,
+  notifications, logout. Everything else returns 403 `POLICY_ACKNOWLEDGEMENT_REQUIRED` (+ pending_count).
+
+**Frontend**:
+- `components/PolicyGate.js`: allowlist adds `/employee/profile`; `policyRestricted()` honours `exempt`; the toast
+  was replaced by a single global `PolicyAckRequiredDialog` (mounted once in `App.js`) titled
+  "Policy Acknowledgement Required" with the exact required message and a "View Pending Policies" button. It opens
+  ONLY on a real restricted-navigation attempt (`POLICY_BLOCK_EVENT`), never from background API 403s, so no popup
+  appears on the dashboard or any allowed page. Closing it does not unlock anything.
+- `components/EmployeeLayout.js`: the lock icon and the dimming of restricted items were REMOVED — the sidebar now
+  looks exactly as before (only the existing pending-count badge on Policies remains).
+
+**Verification (isolated local DB `hrms_policy_test`, dropped afterwards)**:
+- 24/24 backend cases in `backend/tests/run_policy_enforcement_tests.py` — legacy acks honoured (0 pending),
+  repeat logins, partial (4-of-5 style) case, zero-applicable case, restricted APIs 403 / allowed APIs 200,
+  acknowledge-one-still-restricted, last-ack restores access in the same session, idempotent re-ack,
+  new department policy, newly published version, department change, admin exemption, cross-employee ack blocked.
+- `backend/tests/test_policy_lookup_failure.py` — fail-open + audit + no false "clear" cache.
+- Testing agent iteration_116 (frontend): all flows pass after fixing the reported HIGH bug (popup on allowed
+  pages, caused by avatars/warnings being outside the allowlist) — re-verified by browser run.
+- Employee automation APIs, API Key Management and admin modules verified unaffected with enforcement ON.
+
+**Live-data impact measured read-only on Atlas**: 7 policies received additive `legacy_baseline` versions,
+483 legacy acknowledgements untouched, 0 new ack records. Of 54 active employee logins, **50 are already fully
+acknowledged (unrestricted)** and only 4 would be restricted (3 with one pending policy, 1 with two).
+
+**Deployment status**: `POLICY_ACK_ENFORCEMENT_ENABLED="true"` is set for PREVIEW only. The live Render app keeps
+its own environment, so production stays OFF until the user confirms and the variable is set there.
+
+
 ## 🆕 2026-12-23 — Settings → API Key Management + two employee automation APIs (additive)
 New feature only; no existing HRMS design, module, permission or record changed. Verified on an
 ISOLATED local DB (`hrms_apikey_test`, dropped afterwards) — Atlas config restored, live data untouched

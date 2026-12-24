@@ -1,0 +1,38 @@
+{
+  "summary": "Frontend-only E2E test of the one-time mandatory policy acknowledgement enforcement on the preview (isolated DB hrms_policy_test). Accounts used: allacked, partial, noneacked, nopolicy and admin. Almost every flow works: the redirect plus popup for restricted modules (Attendance, Leave, Payslips, Holidays, Tickets, Late Request), direct-URL blocking, a single popup per attempt with no stacking or looping, closing the popup does not unlock access, the 'View Pending Policies' button, read-before-acknowledge, access returning straight after the last acknowledgement in the same session (noneacked 3 to 0, nopolicy 2 to 0 with department-wise list), no restriction for allacked across reload and logout/login, and the admin regression. ONE HIGH BUG: a restricted employee gets the popup on every full page load (login landing on the dashboard, and reload of Documents, Profile, Policies or Onboarding) without clicking any restricted module. The cause is that background layout API calls are rejected with 403 POLICY_ACKNOWLEDGEMENT_REQUIRED.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/employee-avatars and GET /api/employee/warnings/me", "issue": "Neither is in policy_compliance._EMPLOYEE_ALLOW, so a restricted employee gets 403 POLICY_ACKNOWLEDGEMENT_REQUIRED. These are background calls made on every layout mount: AuthContext.js:186 (avatars) and EmployeeLayout.js:142 (warnings count used for 'My Warnings' nav visibility). The axios interceptor in AuthContext.js:91-96 then fires POLICY_ACK_EVENT, which opens the popup on allowed pages.", "priority": "HIGH"}
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PolicyAckRequiredDialog (global)", "issue": "Restricted employees (partial, noneacked, nopolicy) see the 'Policy Acknowledgement Required' popup right after login on /employee/dashboard, and on every reload/direct load of /employee/documents, /employee/profile, /employee/policies and /employee/onboarding, without trying to open a restricted module. The spec says the dashboard must render normally and the popup is shown only when a restricted module is attempted. It appears once per load (not looping), and moving between allowed pages via the sidebar inside the SPA does NOT re-trigger it.", "selector": "[data-testid='policy-ack-required-dialog']", "priority": "HIGH"}
+    ],
+    "integration_issues": [
+      {"flow": "Sidebar during restriction", "issue": "Because /api/employee/warnings/me returns 403, warningsCount stays 0, so a restricted employee who HAS warnings would not see the 'My Warnings' nav item. This breaks the requirement that the sidebar looks exactly as before (not reproducible with the seeded users, who have no warnings). Employee avatars also fail to load while restricted.", "affected_selectors": ["nav a[data-testid^='nav-']"]},
+      {"flow": "Return-to after last acknowledgement", "issue": "Minor: if the user was redirected from /employee/leave and then clicked 'View Pending Policies', the navigate() in goToPolicies drops location.state.policyReturnTo. After the last acknowledgement the user lands on /employee/dashboard instead of the module they first tried (seen with nopolicy). Without clicking the button the return works (noneacked went back to /employee/attendance).", "affected_selectors": ["[data-testid='policy-ack-view-pending-btn']"]}
+    ],
+    "design_issues": [
+      {"screen": "Policy Acknowledgement Required dialog", "issues": ["Besides 'View Pending Policies' the dialog shows the default shadcn X close icon (accessible name 'Close'). Acceptable, but the spec mentions a single button."]}
+    ]
+  },
+  "test_report_links": [],
+  "action_items": [
+    "HIGH: Stop the popup appearing on allowed pages for restricted employees. Either add GET ^/api/employee-avatars$ and GET ^/api/employee/warnings/me$ to _EMPLOYEE_ALLOW in /app/backend/policy_compliance.py (preferred: it also keeps the 'My Warnings' nav and avatars as before), or make the axios interceptor fire POLICY_ACK_EVENT only for user-initiated requests and not for background layout fetches. Then retest: partial login, the dashboard must show no popup.",
+    "Minor: in PolicyAckRequiredDialog.goToPolicies, keep the existing location.state (policyReturnTo) when already on /employee/policies, or don't navigate at all when already on that page, so the return-to-module after the last acknowledgement still works."
+  ],
+  "critical_code_review_comments": [
+    "Every 403 with code POLICY_ACKNOWLEDGEMENT_REQUIRED from any background request opens the global popup. Any new layout-level or widget API missing from the backend allowlist will bring the same bug back. Consider an axios config flag (e.g. {silentPolicyBlock:true}) for background fetches.",
+    "PolicyGate calls refreshPolicyStatus() on every pathname change, including for unrestricted users. That is fine for correctness, but it adds one extra status request per navigation."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "not tested (frontend only)", "frontend": "~90% (9 of 10 requested flows pass; 1 HIGH bug: popup on allowed pages at load)"},
+  "test_credentials": "admin / HrAdmin@2109; allacked, partial, noneacked, nopolicy / Test@1234 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "None created. Through the UI I acknowledged all pending policies for 'noneacked' (pol-global-1, pol-global-2, pol-research) and 'nopolicy' (pol-global-1, pol-global-2). Both now have 0 pending. 'partial' still has 1 pending (pol-research / Lab Safety Policy).",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Verified OK: allacked has no popup and no redirect on any of 15 nav items, including after reload and logout/login, and its Policies page shows '3 of 3 acknowledged' with original date 3/15/2026. partial: no nav-lock-* elements, all nav opacity 1 with identical classes, red pending badge on Policies only; restricted clicks go to /employee/policies with exactly one dialog with the exact title, message and button; Escape-close does not unlock; direct /employee/leave is redirected. noneacked: each acknowledge button stays disabled until the policy-end marker has been visible for 2s; after acks 1 and 2 Attendance still redirects; after the 3rd the app auto-navigates to /employee/attendance and Leave, Payslips and Tickets open in the same session. nopolicy (Support Staff): sees only 2 policies (Code of Conduct, Leave Policy); after acking both it is unrestricted. Admin: no popup on dashboard, Employees (sort works, 5 rows, pagination 'Page 1 of 1'), Policies, Policy Acks, Settings (all 10 tabs incl. API Key Management), Attendance or Leave. The admin route /departments does not exist (catch-all goes to /dashboard); Departments is a Settings tab and works. For restriction retests, only 'partial' still has pending policies.",
+  "rca of the issue": "Repro: log in as partial / Test@1234 and the popup shows immediately on /employee/dashboard; reload /employee/profile and the popup shows again. Network: GET /api/employee-avatars (AuthContext.js ~186) and GET /api/employee/warnings/me (EmployeeLayout.js ~142, also EmployeeWarnings.js) return 403 {detail:{code:'POLICY_ACKNOWLEDGEMENT_REQUIRED'}}, because policy_compliance._EMPLOYEE_ALLOW (lines 43-62) does not list them. The global axios interceptor (AuthContext.js 91-96) dispatches POLICY_ACK_EVENT on any such 403, and PolicyAckRequiredDialog listens for it and opens. Mitigation: allowlist these two read-only, self-scoped GET endpoints, or suppress the event for background requests."
+}

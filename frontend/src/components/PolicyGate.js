@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
-import { useAuth, POLICY_ACK_EVENT } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/AuthContext';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from './ui/dialog';
@@ -65,6 +65,7 @@ export const PolicyGate = ({ children, employeePortal }) => {
 export const PolicyAckRequiredDialog = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
 
@@ -74,14 +75,12 @@ export const PolicyAckRequiredDialog = () => {
     setOpen(true);
   }, []);
 
+  // Only a real restricted-navigation attempt opens the popup. A background
+  // API rejection must never surface one (no popups from rendering/redirects).
   useEffect(() => {
     if (!user) return undefined;
     window.addEventListener(POLICY_BLOCK_EVENT, show);
-    window.addEventListener(POLICY_ACK_EVENT, show);
-    return () => {
-      window.removeEventListener(POLICY_BLOCK_EVENT, show);
-      window.removeEventListener(POLICY_ACK_EVENT, show);
-    };
+    return () => window.removeEventListener(POLICY_BLOCK_EVENT, show);
   }, [user, show]);
 
   const close = () => {
@@ -91,7 +90,10 @@ export const PolicyAckRequiredDialog = () => {
 
   const goToPolicies = () => {
     close();
-    navigate(user?.role === 'employee' ? EMPLOYEE_POLICY_PATH : ADMIN_POLICY_PATH);
+    const target = user?.role === 'employee' ? EMPLOYEE_POLICY_PATH : ADMIN_POLICY_PATH;
+    // Already on the acknowledgement page: keep the existing navigation state
+    // (policyReturnTo) so the employee returns to the module they first tried.
+    if (location.pathname !== target) navigate(target);
   };
 
   return (

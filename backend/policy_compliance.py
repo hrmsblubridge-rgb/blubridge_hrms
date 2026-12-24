@@ -50,6 +50,8 @@ _EMPLOYEE_ALLOW = [
     ({"GET"}, re.compile(r"^/api/employee/dashboard(/weekly-hours)?$")),
     ({"GET"}, re.compile(r"^/api/dashboard/birthdays$")),
     ({"GET"}, re.compile(r"^/api/employee/module-visibility$")),
+    ({"GET"}, re.compile(r"^/api/employee-avatars$")),
+    ({"GET"}, re.compile(r"^/api/employee/warnings/me$")),
     ({"GET"}, re.compile(r"^/api/employee/profile$")),
     ({"GET"}, re.compile(r"^/api/employee-profile/documents(/[^/]+)*$")),
     ({"GET"}, re.compile(r"^/api/onboarding/my-status$")),
