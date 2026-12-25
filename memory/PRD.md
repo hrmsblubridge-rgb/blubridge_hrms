@@ -3998,3 +3998,71 @@ and the Stars column stays visible on a 390px screen. No Admin or HR Admin file 
   November 2026 (provisional) and October 2026 (finalized) instead.
 - The employee policy link points at the existing employee Policies page; no new policy content
   or acknowledgement behaviour was introduced.
+
+---
+
+## 2026-12-25 (v5) — Employee Star Reward: three targeted display/summary corrections
+
+### A. Root cause of the three reported issues
+1. **Only non-zero criteria were visible.** `MonthlyView` filtered the rows to `r.stars != 0`
+   and pushed everything else into a plain-text "rules with no star change" list. The backend
+   had always returned all 16 V2 criteria — it was purely a presentation filter.
+2. **Comparison showed "Not available".** `employee_reward_comparison` aggregated only
+   `finalized` rows (`finalized_positive/negative/total`, `None` when no month was finalized),
+   so a period of generated-but-unfinalized months produced three empty cards.
+3. **Unstructured rules list.** There was no policy-reference presentation at all; the zero-star
+   list doubled as one.
+
+### B. What changed (employee side only)
+- `brsf_employee.py`: every criterion row now carries `group: positive|negative` (from the
+  criterion's own sign, never its value); new version-aware `rules` block in the monthly payload
+  (`positive`, `negative`, `positive_note`, `negative_note`) — curated V2 policy text, and for V1
+  the existing `criteria_for_month` catalogue (cap → "0 to +n" / "+n" / "−n" / "As applicable",
+  frequency → Weekly / Monthly / Per instance). Comparison now aggregates **every available
+  generated month** (`total_positive`, `total_negative`, `total_stars`, `included_months`,
+  `not_generated_months`, `all_finalized`), keeps `finalized_months` as a separate count, applies
+  the same rule to the V1/V2 `policy_subtotals`, and returns `None` totals only when no month in
+  the range has a generated result.
+- `MonthlyView.jsx`: grouped "Positive stars" / "Negative stars" sections showing **all**
+  applicable criteria including genuine zeros (neutral grey `0`), "Total positive stars",
+  "Total negative stars" and a highlighted "Final stars" row that matches the summary cards;
+  filters renamed to **All rules / Positive / Negative** (group-based, presentation only);
+  the old zero-star list is gone. Expandable detail, sticky Stars column and reset-on-month-change
+  all preserved.
+- New `StarRewardRules.jsx`: collapsible "View / Hide Star Reward Rules" with two three-column
+  tables (Rule | Star count | Period), green for positive and red for negative, plus the policy
+  notes, and the existing authorized policy link kept beside it.
+- `MonthComparison.jsx`: totals read the new fields; banners rewritten
+  ("Provisional Star Rewards" / "Finalized and provisional Star Rewards", coverage sentence when
+  some months are not generated, "Star Rewards have not been generated for the selected period"
+  when nothing is available); subtotal block relabelled "Policy subtotals".
+
+### C. Verification (isolated DB)
+- `tests/test_employee_star_view.py` — **ALL PASS, 123 checks** (was 85). New §10 (all 7 positive
+  and 9 negative criteria present, groups independent of value, rows reconcile with the cards and
+  positive + negative = total), §11 (rule tables: exactly rule/stars/period, +6 monthly attendance,
+  0 to +10 innovation, 0 to +4 ownership, the three weekly research tiers, per-qualifying-day extra
+  effort, N03 monthly emergency-only, N09 independent, N04 weekly, V1 shows V1 rules without
+  Ownership, no empty star counts, no monetary leakage), §12 (the reported all-provisional case:
+  totals shown instead of "Not available", finalized count stays 0, policy subtotals include
+  provisional months, a fully ungenerated range reports nothing available). Updated §6/§8
+  expectations are documented: totals now include provisional months (201/−3/198 with 2 of 3
+  finalized) and stay unchanged after finalization (3 of 3, still 198).
+- Regression re-run after the change: Excel V2 **364/364**, V1 regression **13/13**, final
+  acceptance **96/96**, V2 policy corrections ALL PASS. No admin/engine file was modified
+  (`git status` shows only `brsf_employee.py`, its test, and the three employee components).
+- Security: employee token still 403 on `/brsf/summary`, `/brsf/v2/variable-pay`, `/brsf/export`;
+  the monthly payload contains no salary / gross / payout / variable_pay / monetary /
+  override_value / manual_entered_by / audit key.
+- Browser (synthetic `sr001`): October 2026 with all 16 criteria, subtotals +68 / −1 and final 67
+  matching the cards; V2 rule tables (9 + 9 rows, 3 columns); V1 rule tables for September 2026;
+  September–October all-provisional comparison (+88 / −2 / 86 with "0 of 2" finalized);
+  September–November mixed comparison (+154 / −3 / 151 with "1 of 3" finalized); July–September
+  coverage note for an ungenerated month; invalid range clears stale results; mobile 390px for the
+  breakdown, the rule tables and the comparison with zero page overflow.
+- Live Atlas restored and re-checked read-only: 175 employees, 2,317 star lines, 0 month locks,
+  live `star_reward` visibility untouched (enabled, SELECTED_ONLY). No production write, no deploy.
+
+### Limitation
+The employee comparison aggregate is a presentation figure only; it is never fed into any
+financial or award calculation, and finalization semantics are unchanged.

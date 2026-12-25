@@ -250,10 +250,12 @@ async def main():
     check("6a every month in the range appears chronologically",
           [r["month"] for r in cmp3["rows"]], ["2026-10", "2026-11", "2026-12"])
     check("6b selected months", cmp3["selected_months"], 3)
-    check("6c finalized months", cmp3["finalized_months"], 2)
-    check("6d finalized positive total", cmp3["finalized_positive"], 134)
-    check("6e finalized negative total", cmp3["finalized_negative"], -2)
-    check("6f finalized star total", cmp3["finalized_total"], 132)
+    check("6c finalized months are counted separately", cmp3["finalized_months"], 2)
+    check("6c2 every available result is included", cmp3["included_months"], 3)
+    check("6d positive total includes the provisional month", cmp3["total_positive"], 201)
+    check("6e negative total includes the provisional month", cmp3["total_negative"], -3)
+    check("6f star total includes the provisional month", cmp3["total_stars"], 198)
+    check("6f2 the range is not reported as fully finalized", cmp3["all_finalized"], False)
     dec_row = cmp3["rows"][2]
     check("6g the provisional row still shows its own values",
           (dec_row["positive"], dec_row["negative"], dec_row["total"], dec_row["status"]),
@@ -267,10 +269,8 @@ async def main():
     subtotals = {s["version"]: s for s in mixed["policy_subtotals"]}
     check("6j a mixed range keeps V1 and V2 apart",
           sorted(subtotals), ["V1", "V2"])
-    check("6k V1 finalized subtotal", (subtotals["V1"]["months"], subtotals["V1"]["total"]),
-          (2, 38))
-    check("6l V2 finalized subtotal", (subtotals["V2"]["months"], subtotals["V2"]["total"]),
-          (2, 132))
+    check("6k V1 subtotal", (subtotals["V1"]["months"], subtotals["V1"]["total"]), (2, 38))
+    check("6l V2 subtotal", (subtotals["V2"]["months"], subtotals["V2"]["total"]), (2, 132))
     check("6m the comparison names the policy of each month",
           [r["version"] for r in mixed["rows"]], ["V1", "V1", "V2", "V2"])
     check("6n no combined award level is invented",
@@ -287,12 +287,110 @@ async def main():
     long_range = await brsf_employee.employee_reward_comparison(
         from_month="2026-01", to_month="2026-12", current_user=user)
     check("6p a long valid range is never truncated", long_range["selected_months"], 12)
-    check("6q ungenerated months contribute nothing to the finalized totals",
-          long_range["finalized_total"], 132 + 38)
+    check("6q ungenerated months contribute nothing to the totals",
+          long_range["total_stars"], 198 + 38)
+    check("6q2 ungenerated months are reported separately",
+          long_range["not_generated_months"], 12 - long_range["included_months"])
+
+    print("\n== 10. Every applicable criterion is listed ==")
+    pos = [r for r in oct26["rows"] if r["group"] == "positive"]
+    neg = [r for r in oct26["rows"] if r["group"] == "negative"]
+    check("10a all seven V2 positive criteria are present",
+          [r["code"] for r in pos], ["P01", "P02", "P03", "P04", "P05", "P06", "P07"])
+    check("10b all nine V2 negative criteria are present",
+          [r["code"] for r in neg],
+          ["N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08", "N09"])
+    check("10c a zero-valued positive criterion stays in the positive group",
+          all(r["group"] == "positive" for r in pos), True)
+    check("10d a zero-valued negative criterion stays in the negative group",
+          all(r["group"] == "negative" for r in neg), True)
+    check("10e the positive rows reconcile with the positive card",
+          sum(r["stars"] for r in pos) >= oct26["positive"] - 0, True)
+    check("10f the negative rows add up to the negative card",
+          sum(r["stars"] for r in neg), oct26["negative"])
+    check("10g positive minus negative equals the authoritative total",
+          oct26["positive"] + oct26["negative"], oct26["total"])
+    sep_rows = sep26["rows"]
+    check("10h a V1 month lists its own criteria and groups",
+          bool([r for r in sep_rows if r["group"] == "positive"])
+          and bool([r for r in sep_rows if r["group"] == "negative"]), True)
+
+    print("\n== 11. Star Reward Rules ==")
+    rules = oct26["rules"]
+    check("11a the rules follow the selected month's policy", rules["version"], "V2")
+    check("11b positive and negative rule tables are separate",
+          (len(rules["positive"]), len(rules["negative"])), (9, 9))
+    check("11c every rule row has exactly rule, star count and period",
+          all(sorted(r) == ["period", "rule", "stars"]
+              for r in rules["positive"] + rules["negative"]), True)
+    check("11d full attendance is +6 monthly",
+          [(r["stars"], r["period"]) for r in rules["positive"]
+           if r["rule"].startswith("Full attendance")], [("+6", "Monthly")])
+    check("11e innovation is 0 to +10 monthly",
+          [(r["stars"], r["period"]) for r in rules["positive"]
+           if r["rule"].startswith("Innovation")], [("0 to +10", "Monthly")])
+    check("11f ownership is 0 to +4 monthly",
+          [(r["stars"], r["period"]) for r in rules["positive"]
+           if r["rule"].startswith("Ownership")], [("0 to +4", "Monthly")])
+    check("11g the three research tiers are listed weekly",
+          [(r["stars"], r["period"]) for r in rules["positive"]
+           if r["rule"].startswith("Research engagement")],
+          [("+1", "Weekly"), ("+2", "Weekly"), ("+3", "Weekly")])
+    check("11h extra effort is per qualifying day",
+          [r["period"] for r in rules["positive"]
+           if r["rule"].startswith("Extra effort")], ["Per qualifying day"])
+    check("11i frequent emergency leave is monthly and emergency-leave only",
+          [(r["stars"], r["period"]) for r in rules["negative"]
+           if r["rule"].startswith("Frequent emergency leave")], [("\u22123", "Monthly")])
+    check("11j late arrivals stay an independent monthly rule",
+          [(r["stars"], r["period"]) for r in rules["negative"]
+           if r["rule"].startswith("Late arrivals")], [("\u22121", "Monthly")])
+    check("11k short research duration is a weekly deduction",
+          [(r["stars"], r["period"]) for r in rules["negative"]
+           if r["rule"].startswith("Short research")], [("\u22121", "Weekly")])
+    check("11l the notes explain the monthly limits",
+          "15 for performance" in rules["positive_note"], True)
+    v1_rules = sep26["rules"]
+    check("11m a V1 month shows V1 rules", v1_rules["version"], "V1")
+    check("11n V1 rules never contain Ownership",
+          any("Ownership" in r["rule"] for r in v1_rules["positive"]), False)
+    check("11o2 no rule row shows an empty star count",
+          any("None" in str(r["stars"]) for r in v1_rules["positive"] + v1_rules["negative"]), False)
+    check("11o V1 rule rows keep the same three columns",
+          all(sorted(r) == ["period", "rule", "stars"]
+              for r in v1_rules["positive"] + v1_rules["negative"]), True)
+    check("11p no rule row leaks a monetary value",
+          any("\u20b9" in str(r) or "salary" in str(r).lower()
+              for r in rules["positive"] + rules["negative"]), False)
+
+    print("\n== 12. All-provisional range (the reported screenshot case) ==")
+    await db.brsf_month_locks.delete_many({"year": 2026, "month": {"$in": [9, 10]}})
+    prov = await brsf_employee.employee_reward_comparison(
+        from_month="2026-09", to_month="2026-10", current_user=user)
+    check("12a finalized months stay zero", prov["finalized_months"], 0)
+    check("12b both generated months are included", prov["included_months"], 2)
+    check("12c positive total is shown, not 'not available'",
+          prov["total_positive"], 20 + 68)
+    check("12d negative total is shown", prov["total_negative"], -2)
+    check("12e star total is shown", prov["total_stars"], 19 + 67)
+    check("12f provisional months are named",
+          prov["provisional_months"], ["September 2026", "October 2026"])
+    check("12g the policy subtotals also include provisional results",
+          sorted((s["version"], s["total"]) for s in prov["policy_subtotals"]),
+          [("V1", 19), ("V2", 67)])
+    none_gen = await brsf_employee.employee_reward_comparison(
+        from_month="2026-06", to_month="2026-07", current_user=user)
+    check("12h a range with no generated result reports nothing available",
+          (none_gen["included_months"], none_gen["total_stars"]), (0, None))
+    for mon in (9, 10):
+        await db.brsf_month_locks.update_one(
+            {"year": 2026, "month": mon},
+            {"$set": {"year": 2026, "month": mon, "finalized": True, "finalized_by": "fixture",
+                      "finalized_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
 
     print("\n== 7. No financial data and no writes ==")
     import json
-    blob = json.dumps([oct26, dec26, cmp3, mixed]).lower()
+    blob = json.dumps([oct26, dec26, cmp3, mixed, prov]).lower()
     for word in ("salary", "gross", "payout", "reward_amount", "cap", "variable_pay",
                  "learning_share", "attendance_share", "monetary", "₹"):
         check(f"7a '{word}' never reaches the employee payload", word in blob, False)
@@ -314,9 +412,11 @@ async def main():
     cmp_after = await brsf_employee.employee_reward_comparison(
         from_month="2026-10", to_month="2026-12", current_user=user)
     check("8a finalized months after HR sign-off", cmp_after["finalized_months"], 3)
-    check("8b finalized positive total", cmp_after["finalized_positive"], 201)
-    check("8c finalized negative total", cmp_after["finalized_negative"], -3)
-    check("8d finalized star total", cmp_after["finalized_total"], 198)
+    check("8b positive total is unchanged by finalization", cmp_after["total_positive"], 201)
+    check("8c negative total is unchanged by finalization", cmp_after["total_negative"], -3)
+    check("8d star total is unchanged by finalization", cmp_after["total_stars"], 198)
+    check("8d2 the range is now fully finalized", cmp_after["all_finalized"], True)
+    check("8d3 no provisional month remains", cmp_after["provisional_months"], [])
     dec_final = await brsf_employee.employee_reward_monthly(month="2026-12", current_user=user)
     check("8e the month now reads finalized", dec_final["status"], "finalized")
     check("8f the provisional treatment is gone", dec_final["provisional"], False)

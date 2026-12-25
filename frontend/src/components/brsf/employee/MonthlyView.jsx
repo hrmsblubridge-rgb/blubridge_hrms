@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, Clock, ExternalLink, Star, Info } from 'lucide-react';
+import { ChevronRight, Clock, Info, Star } from 'lucide-react';
 import { MonthSelect, StatusBadge, StarValue, signed } from './EmployeeStarBits';
 import { CriterionDetail } from './CriterionDetail';
+import { StarRewardRules } from './StarRewardRules';
 
 const FILTERS = [
-  ['all', 'All changes'],
-  ['earned', 'Earned'],
-  ['deducted', 'Deducted'],
+  ['all', 'All rules'],
+  ['positive', 'Positive'],
+  ['negative', 'Negative'],
 ];
 
 const SummaryCard = ({ label, value, tone, testId }) => (
@@ -39,26 +40,40 @@ const EmptyState = ({ title, message, testId }) => (
   </div>
 );
 
+const GroupHeader = ({ tone, label }) => (
+  <tr className={tone === 'positive' ? 'bg-emerald-50/70' : 'bg-rose-50/70'}>
+    <td colSpan={4} className={`px-5 py-2.5 text-sm font-bold sm:px-6 ${
+      tone === 'positive' ? 'text-emerald-800' : 'text-rose-800'}`}>
+      {label}
+    </td>
+  </tr>
+);
+
+const SubtotalRow = ({ label, value, tone, testId }) => (
+  <tr className="border-t border-slate-200 bg-slate-50/60">
+    <td className="px-5 py-3 text-sm font-bold text-slate-800 sm:px-6">{label}</td>
+    <td colSpan={2} />
+    <td className={`sticky right-0 bg-slate-50/95 px-5 py-3 text-right text-base font-bold tabular-nums sm:static sm:bg-transparent sm:px-6 ${
+      tone === 'positive' ? 'text-emerald-700' : 'text-rose-700'}`} data-testid={testId}>
+      {signed(value)}
+    </td>
+  </tr>
+);
+
 export const MonthlyView = ({ data, months, month, onMonthChange, loading }) => {
   const [filter, setFilter] = useState('all');
   const [open, setOpen] = useState({});
-  const [showZero, setShowZero] = useState(false);
 
-  // a new month starts from the approved default presentation
   useEffect(() => {
     setOpen({});
-    setShowZero(false);
     setFilter('all');
   }, [month]);
 
   const rows = data?.rows || [];
-  const zeroRows = useMemo(() => rows.filter((r) => !r.stars), [rows]);
-  const activeRows = useMemo(() => {
-    const changed = rows.filter((r) => r.stars);
-    if (filter === 'earned') return changed.filter((r) => r.stars > 0);
-    if (filter === 'deducted') return changed.filter((r) => r.stars < 0);
-    return changed;
-  }, [rows, filter]);
+  const positiveRows = useMemo(() => rows.filter((r) => r.group === 'positive'), [rows]);
+  const negativeRows = useMemo(() => rows.filter((r) => r.group === 'negative'), [rows]);
+  const showPositive = filter !== 'negative';
+  const showNegative = filter !== 'positive';
 
   const header = (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -91,6 +106,40 @@ export const MonthlyView = ({ data, months, month, onMonthChange, loading }) => 
       </div>
     );
   }
+
+  const renderRow = (r) => {
+    const isOpen = !!open[r.code];
+    return [
+      <tr key={r.code} className={`${isOpen ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'} transition-colors`}>
+        <td className="px-5 py-4 sm:px-6">
+          <button type="button" disabled={!r.detail}
+                  onClick={() => setOpen((s) => ({ ...s, [r.code]: !s[r.code] }))}
+                  data-testid={`breakdown-toggle-${r.code}`}
+                  className="flex items-center gap-2 text-left disabled:cursor-default">
+            {r.detail ? (
+              <ChevronRight className={`h-4 w-4 shrink-0 text-[#0b5cba] transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+            ) : <span className="w-4 shrink-0" />}
+            <span className={`font-semibold ${isOpen ? 'text-[#0b5cba]' : 'text-slate-800'}`}>
+              {r.category}
+            </span>
+          </button>
+        </td>
+        <td className="px-3 py-4 text-slate-600">{r.rule}</td>
+        <td className="px-3 py-4 text-slate-600">{r.reason}</td>
+        <td className={`sticky right-0 px-5 py-4 text-right sm:static sm:px-6 ${
+          isOpen ? 'bg-blue-50/90' : 'bg-white'} sm:bg-transparent`}>
+          <StarValue value={r.stars} testId={`breakdown-stars-${r.code}`} />
+        </td>
+      </tr>,
+      isOpen && r.detail ? (
+        <tr key={`${r.code}-detail`} className="bg-blue-50/30">
+          <td colSpan={4} className="p-0">
+            <CriterionDetail detail={r.detail} code={r.code} />
+          </td>
+        </tr>
+      ) : null,
+    ];
+  };
 
   const showResults = data?.generated;
 
@@ -138,9 +187,7 @@ export const MonthlyView = ({ data, months, month, onMonthChange, loading }) => 
           {data.awards?.length > 0 && (
             <div className="rounded-xl border border-slate-200 bg-white px-5 py-4" data-testid="approved-awards">
               <p className="text-sm font-semibold text-slate-800">Approved recognition award</p>
-              <p className="mt-1 text-sm text-slate-600">
-                {data.awards.map((a) => a.title).join(' · ')}
-              </p>
+              <p className="mt-1 text-sm text-slate-600">{data.awards.map((a) => a.title).join(' · ')}</p>
             </div>
           )}
 
@@ -166,86 +213,43 @@ export const MonthlyView = ({ data, months, month, onMonthChange, loading }) => 
                     <th className="px-5 py-3 text-left font-semibold sm:px-6">Category</th>
                     <th className="px-3 py-3 text-left font-semibold">Policy rule</th>
                     <th className="px-3 py-3 text-left font-semibold">Why you earned or lost stars</th>
-                    <th className="sticky right-0 bg-slate-50/95 px-5 py-3 text-right font-semibold sm:static sm:bg-transparent sm:px-6">Stars</th>
+                    <th className="sticky right-0 bg-slate-50/95 px-5 py-3 text-right font-semibold sm:static sm:bg-transparent sm:px-6">
+                      Stars
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {activeRows.length === 0 && (
-                    <tr>
-                      <td colSpan={4} className="px-6 py-10 text-center text-sm text-slate-500"
-                          data-testid="breakdown-empty">
-                        {filter === 'deducted' ? 'No stars were deducted for this month.'
-                          : filter === 'earned' ? 'No stars were earned for this month.'
-                          : 'No star changes were recorded for this month.'}
+                  {showPositive && <GroupHeader tone="positive" label="Positive stars" />}
+                  {showPositive && positiveRows.map(renderRow)}
+                  {showPositive && (
+                    <SubtotalRow label="Total positive stars" value={data.positive}
+                                 tone="positive" testId="subtotal-positive" />
+                  )}
+                  {showNegative && <GroupHeader tone="negative" label="Negative stars" />}
+                  {showNegative && negativeRows.map(renderRow)}
+                  {showNegative && (
+                    <SubtotalRow label="Total negative stars" value={data.negative}
+                                 tone="negative" testId="subtotal-negative" />
+                  )}
+                  {filter === 'all' && (
+                    <tr className="border-t-2 border-[#0b5cba]/20 bg-blue-50/60">
+                      <td className="px-5 py-4 text-base font-bold text-[#0b5cba] sm:px-6">Final stars</td>
+                      <td colSpan={2} className="px-3 py-4 text-sm text-slate-600">
+                        {`${signed(data.positive)} earned \u2013 ${Math.abs(data.negative || 0)} deducted`}
+                      </td>
+                      <td className="sticky right-0 bg-blue-50/95 px-5 py-4 text-right text-xl font-bold tabular-nums text-[#0b5cba] sm:static sm:bg-transparent sm:px-6"
+                          data-testid="final-stars">
+                        {data.total}
                       </td>
                     </tr>
                   )}
-                  {activeRows.map((r) => {
-                    const isOpen = !!open[r.code];
-                    return [
-                      <tr key={r.code}
-                          className={`${isOpen ? 'bg-blue-50/50' : 'hover:bg-slate-50/70'} transition-colors`}>
-                        <td className="px-5 py-4 sm:px-6">
-                          <button type="button" disabled={!r.detail}
-                                  onClick={() => setOpen((s) => ({ ...s, [r.code]: !s[r.code] }))}
-                                  data-testid={`breakdown-toggle-${r.code}`}
-                                  className="flex items-center gap-2 text-left disabled:cursor-default">
-                            {r.detail ? (
-                              <ChevronRight className={`h-4 w-4 shrink-0 text-[#0b5cba] transition-transform ${isOpen ? 'rotate-90' : ''}`} />
-                            ) : <span className="w-4 shrink-0" />}
-                            <span className={`font-semibold ${isOpen ? 'text-[#0b5cba]' : 'text-slate-800'}`}>
-                              {r.category}
-                            </span>
-                          </button>
-                        </td>
-                        <td className="px-3 py-4 text-slate-600">{r.rule}</td>
-                        <td className="px-3 py-4 text-slate-600">{r.reason}</td>
-                        <td className={`sticky right-0 px-5 py-4 text-right sm:static sm:px-6 ${
-                          isOpen ? 'bg-blue-50/90' : 'bg-white'} sm:bg-transparent`}>
-                          <StarValue value={r.stars} testId={`breakdown-stars-${r.code}`} />
-                        </td>
-                      </tr>,
-                      isOpen && r.detail ? (
-                        <tr key={`${r.code}-detail`} className="bg-blue-50/30">
-                          <td colSpan={4} className="p-0">
-                            <CriterionDetail detail={r.detail} code={r.code} />
-                          </td>
-                        </tr>
-                      ) : null,
-                    ];
-                  })}
                 </tbody>
               </table>
             </div>
-
-            <div className="flex flex-col gap-3 border-t border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-              {zeroRows.length > 0 ? (
-                <button type="button" onClick={() => setShowZero((s) => !s)}
-                        data-testid="toggle-zero-rules"
-                        className="text-sm font-semibold text-[#0b5cba] hover:underline">
-                  {showZero ? 'Hide' : 'View'} {zeroRows.length} rule{zeroRows.length === 1 ? '' : 's'} with no star change
-                </button>
-              ) : <span />}
-              <a href="/employee/policies" target="_blank" rel="noreferrer"
-                 data-testid="policy-link"
-                 className="inline-flex items-center gap-1 text-sm font-semibold text-[#0b5cba] hover:underline">
-                View {data.month_label?.split(' ')[0]} policy <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            </div>
-
-            {showZero && zeroRows.length > 0 && (
-              <div className="border-t border-slate-200 bg-slate-50/60 px-5 py-4 sm:px-6" data-testid="zero-rules">
-                <ul className="space-y-3">
-                  {zeroRows.map((r) => (
-                    <li key={r.code} className="text-sm">
-                      <span className="font-semibold text-slate-800">{r.category}:</span>{' '}
-                      <span className="text-slate-600">{r.reason}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
           </div>
+
+          <StarRewardRules rules={data.rules} monthLabel={data.month_label}
+                           policyHref="/employee/policies" />
 
           {data.review_pending && (
             <p className="text-sm text-slate-500" data-testid="review-note">

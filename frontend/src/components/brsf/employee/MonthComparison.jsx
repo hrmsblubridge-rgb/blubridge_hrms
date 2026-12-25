@@ -1,4 +1,4 @@
-import { ArrowRight, Info, Star } from 'lucide-react';
+import { ArrowRight, Clock, Info, Star } from 'lucide-react';
 import { MonthSelect, StatusBadge, signed } from './EmployeeStarBits';
 
 const Metric = ({ label, value, tone, testId }) => (
@@ -74,50 +74,64 @@ export const MonthComparison = ({ months, from, to, onFrom, onTo, onCompare, dat
             <Metric label="Finalized months" testId="comparison-finalized-months"
                     value={`${data.finalized_months} of ${data.selected_months}`} />
             <Metric label="Positive stars" tone="positive" testId="comparison-positive"
-                    value={data.finalized_positive === null ? 'Not available' : signed(data.finalized_positive)} />
+                    value={data.total_positive === null ? 'Not available' : signed(data.total_positive)} />
             <Metric label="Negative stars" tone="negative" testId="comparison-negative"
-                    value={data.finalized_negative === null ? 'Not available' : signed(data.finalized_negative)} />
+                    value={data.total_negative === null ? 'Not available' : signed(data.total_negative)} />
             <Metric label="Total stars" tone="total" testId="comparison-total"
-                    value={data.finalized_total === null ? 'Not available' : data.finalized_total} />
+                    value={data.total_stars === null ? 'Not available' : data.total_stars} />
           </div>
 
-          {data.finalized_months === 0 && (
-            <p className="rounded-lg border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900"
-               data-testid="comparison-none-finalized">
-              There are no finalized Star Reward results in the selected period. Provisional monthly
-              results are shown below.
+          {data.included_months === 0 && (
+            <p className="rounded-lg border border-slate-200 bg-slate-50 px-5 py-4 text-sm text-slate-700"
+               data-testid="comparison-no-results">
+              Star Rewards have not been generated for the selected period.
             </p>
           )}
 
-          {data.provisional_months?.length > 0 && data.finalized_months > 0 && (
-            <p className="rounded-lg border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900"
-               data-testid="comparison-provisional-banner">
-              <span className="font-semibold">
-                {data.provisional_months.length === 1
-                  ? `${data.provisional_months[0].split(' ')[0]} results are provisional.`
-                  : 'Some selected months are awaiting HR finalization.'}
-              </span>{' '}
-              {data.provisional_months.length === 1
-                ? `The totals above include finalized results for ${(() => {
-                    const names = data.rows.filter((r) => r.finalized && r.generated)
-                      .map((r) => r.month_label.split(' ')[0]);
-                    return names.length > 1
-                      ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
-                      : names[0];
-                  })()} only.`
-                : 'Their available results are shown below and are excluded from the finalized totals.'}
+          {data.provisional_months?.length > 0 && (
+            <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-5 py-4"
+                 data-testid="comparison-provisional-banner">
+              <Clock className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+              <div className="text-sm text-amber-800">
+                <p className="font-semibold text-amber-900">
+                  {data.finalized_months === 0
+                    ? 'Provisional Star Rewards'
+                    : 'Finalized and provisional Star Rewards'}
+                </p>
+                <p className="mt-1">
+                  {data.finalized_months === 0
+                    ? 'The displayed totals are based on currently available Star Rewards. These results are awaiting HR finalization and may change after review.'
+                    : 'The displayed totals include both finalized and provisional Star Rewards. Results awaiting HR finalization may change after review.'}
+                  {data.not_generated_months > 0 && (
+                    <> {' '}Totals include the {data.included_months} available monthly result
+                      {data.included_months === 1 ? '' : 's'}; {data.not_generated_months} selected month
+                      {data.not_generated_months === 1 ? ' has' : 's have'} not been generated.</>
+                  )}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {data.provisional_months?.length === 0 && data.not_generated_months > 0
+            && data.included_months > 0 && (
+            <p className="rounded-lg border border-slate-200 bg-slate-50 px-5 py-4 text-sm text-slate-700"
+               data-testid="comparison-coverage-note">
+              Totals include the {data.included_months} available monthly result
+              {data.included_months === 1 ? '' : 's'}. {data.not_generated_months} selected month
+              {data.not_generated_months === 1 ? ' has' : 's have'} not been generated.
             </p>
           )}
 
           {data.policy_subtotals?.length > 1 && (
             <div className="rounded-xl border border-slate-200 bg-white px-5 py-4" data-testid="policy-subtotals">
-              <p className="text-sm font-semibold text-slate-800">Finalized totals by policy version</p>
+              <p className="text-sm font-semibold text-slate-800">Policy subtotals</p>
+              <p className="mt-0.5 text-xs text-slate-500">Each month keeps its original scoring rules.</p>
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {data.policy_subtotals.map((s) => (
                   <div key={s.version} className="rounded-lg bg-slate-50 px-4 py-3 text-sm"
                        data-testid={`policy-subtotal-${s.version}`}>
                     <span className="font-semibold text-slate-800">Policy {s.version}</span>
-                    <span className="text-slate-500"> · {s.months} finalized month{s.months === 1 ? '' : 's'}</span>
+                    <span className="text-slate-500"> · {s.months} month{s.months === 1 ? '' : 's'}</span>
                     <div className="mt-1 text-slate-600">
                       Positive {signed(s.positive)} · Negative {signed(s.negative)} ·{' '}
                       <span className="font-semibold text-slate-800">Total {s.total}</span>
@@ -127,7 +141,7 @@ export const MonthComparison = ({ months, from, to, onFrom, onTo, onCompare, dat
               </div>
               <p className="mt-3 text-xs text-slate-500">
                 V1 and V2 use different criteria and monthly maximums. The combined figure above is the
-                historical total of finalized monthly scores.
+                historical total of the available monthly scores.
               </p>
             </div>
           )}

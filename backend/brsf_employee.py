@@ -55,6 +55,66 @@ CATEGORY_V2 = {
 }
 
 
+# Employee-facing policy reference, resolved from the selected reward month.
+V2_POSITIVE_RULES = [
+    ("Full attendance on all required working days", "+6", "Monthly"),
+    ("Performance assessment", "0 to +3", "Weekly"),
+    ("Innovation assessment", "0 to +10", "Monthly"),
+    ("Learning assessment", "0 to +4", "Weekly"),
+    ("Research engagement \u2022 Average of 10h to under 10h 30m", "+1", "Weekly"),
+    ("Research engagement \u2022 Average of 10h 30m to under 11h", "+2", "Weekly"),
+    ("Research engagement \u2022 Average of at least 11h", "+3", "Weekly"),
+    ("Extra effort on a qualifying Sunday or fixed holiday", "+1", "Per qualifying day"),
+    ("Ownership assessment", "0 to +4", "Monthly"),
+]
+V2_NEGATIVE_RULES = [
+    ("Invalid leave request", "\u22121", "Per instance"),
+    ("Emergency leave violation", "\u22122", "Per instance"),
+    ("Frequent emergency leave \u2022 More than 2 equivalent days", "\u22123", "Monthly"),
+    ("Short research duration \u2022 Weekly average below 9h 30m", "\u22121", "Weekly"),
+    ("Missing required proof or verification", "\u22123", "Per instance"),
+    ("Frequent absences \u2022 More than 4 equivalent days", "\u22123", "Monthly"),
+    ("No show or unreachable", "\u22123", "Per verified instance"),
+    ("Unsafe conduct", "\u22124", "Per instance"),
+    ("Late arrivals \u2022 More than 3 qualifying late arrivals", "\u22121", "Monthly"),
+]
+V2_POSITIVE_NOTE = ("Monthly limits after conversion or normalization include 15 for performance, "
+                    "20 for learning, 10 for research and 5 for extra effort. Paid leave and "
+                    "half-day leave disqualify full attendance. A Sunday and a fixed holiday on "
+                    "the same date count once.")
+V2_NEGATIVE_NOTE = ("A full day of emergency leave counts as 1 equivalent day and a half day as "
+                    "0.5. Late arrivals are counted separately from emergency leave. The short "
+                    "research deduction applies per effective review week.")
+PERIOD_BY_FREQUENCY = {"weekly": "Weekly", "monthly": "Monthly", "instance": "Per instance"}
+
+
+def _rules_for(month: str, version: str, weeks: Optional[int]) -> dict:
+    """Policy reference for the selected month — never the employee's own result."""
+    if version == "V2":
+        positive = [{"rule": r, "stars": c, "period": p} for r, c, p in V2_POSITIVE_RULES]
+        negative = [{"rule": r, "stars": c, "period": p} for r, c, p in V2_NEGATIVE_RULES]
+        positive_note, negative_note = V2_POSITIVE_NOTE, V2_NEGATIVE_NOTE
+        if weeks == 4:
+            positive_note += (" This month has four review weeks, so weekly performance and "
+                              "learning scores are normalized under the policy.")
+        elif weeks == 5:
+            positive_note += (" Where a month starts and ends with partial weeks, the first and "
+                              "last are combined into one effective review week.")
+    else:
+        positive, negative = [], []
+        for code, name, sign, _ctype, freq, cap in criteria_for_month(month):
+            row = {"rule": name,
+                   "stars": ("As applicable" if not cap
+                             else f"0 to +{cap}" if sign > 0 and cap > 1
+                             else f"+{cap}" if sign > 0
+                             else f"\u2212{abs(cap)}"),
+                   "period": PERIOD_BY_FREQUENCY.get(freq, "Monthly")}
+            (positive if sign > 0 else negative).append(row)
+        positive_note = negative_note = None
+    return {"version": version, "positive": positive, "negative": negative,
+            "positive_note": positive_note, "negative_note": negative_note}
+
+
 def _label(month: str) -> str:
     return f"{MONTH_LABELS[int(month[5:7]) - 1]} {month[:4]}"
 
@@ -335,7 +395,8 @@ def _v2_rows(r: dict, lines: dict, month: str) -> list:
         if detail and detail["type"] not in ("attendance", "monthly") \
                 and not detail.get("rows"):
             detail = None
-        rows.append({"code": code, "category": CATEGORY_V2.get(code, name),
+        rows.append({"code": code, "group": "positive" if sign > 0 else "negative",
+                     "category": CATEGORY_V2.get(code, name),
                      "rule": RULES_V2.get(code, ""),
                      "reason": reason, "stars": stars, "detail": detail})
     return rows
@@ -355,7 +416,8 @@ def _v1_rows(lines: dict, month: str) -> list:
         else:
             reason = (f"{abs(stars)} star(s) were deducted under this category."
                       if stars else "No stars were deducted under this category.")
-        rows.append({"code": code, "category": name, "rule": rule, "reason": reason,
+        rows.append({"code": code, "group": "positive" if sign > 0 else "negative",
+                     "category": name, "rule": rule, "reason": reason,
                      "stars": stars, "detail": None})
     return rows
 
@@ -367,7 +429,7 @@ async def _monthly_payload(emp: dict, month: str, include_rows: bool = True) -> 
             "provisional": False, "eligible": True, "generated": False,
             "positive": None, "negative": None, "total": None, "recognition": None,
             "award_level": None, "awards": [], "rows": [], "review_pending": False,
-            "message": None}
+            "rules": None, "message": None}
     eligible = any(e["id"] == emp["id"] for e in await eligible_employees(month))
     if not eligible:
         base.update({"status": "ineligible", "eligible": False,
@@ -411,6 +473,8 @@ async def _monthly_payload(emp: dict, month: str, include_rows: bool = True) -> 
         })
         base["total"] = base["positive"] + base["negative"]
     base["awards"] = await _approved_awards(emp["id"], month)
+    if include_rows:
+        base["rules"] = _rules_for(month, version, base["weeks"])
     return base
 
 
@@ -452,7 +516,7 @@ async def employee_reward_monthly(month: str, current_user: dict = Depends(get_c
 @api_router.get("/employee/star-rewards/comparison")
 async def employee_reward_comparison(from_month: str, to_month: str,
                                      current_user: dict = Depends(get_current_user)):
-    """Chronological month-wise results plus finalized-only consolidated totals."""
+    """Chronological month-wise results plus totals over every available result."""
     emp = await _me(current_user)
     _validate_month(from_month)
     _validate_month(to_month)
@@ -470,9 +534,12 @@ async def employee_reward_comparison(from_month: str, to_month: str,
                                              "generated", "positive", "negative", "total",
                                              "recognition", "award_level", "message")})
         cursor = _shift(cursor, 1)
-    finalized = [r for r in rows if r["finalized"] and r["generated"]]
+    generated = [r for r in rows if r["generated"]]
+    finalized = [r for r in generated if r["finalized"]]
+    provisional = [r for r in generated if not r["finalized"]]
+    missing = [r for r in rows if not r["generated"]]
     subtotals = {}
-    for r in finalized:
+    for r in generated:
         s = subtotals.setdefault(r["version"], {"months": 0, "positive": 0, "negative": 0,
                                                 "total": 0})
         s["months"] += 1
@@ -485,10 +552,15 @@ async def employee_reward_comparison(from_month: str, to_month: str,
                         if from_month[:4] == to_month[:4]
                         else f"{_label(from_month)} – {_label(to_month)}"),
         "selected_months": len(rows), "finalized_months": len(finalized),
-        "finalized_positive": sum(r["positive"] or 0 for r in finalized) if finalized else None,
-        "finalized_negative": sum(r["negative"] or 0 for r in finalized) if finalized else None,
-        "finalized_total": sum(r["total"] or 0 for r in finalized) if finalized else None,
+        # totals cover every available generated result, provisional ones included
+        "included_months": len(generated),
+        "not_generated_months": len(missing),
+        "all_finalized": bool(generated) and not provisional,
+        "total_positive": sum(r["positive"] or 0 for r in generated) if generated else None,
+        "total_negative": sum(r["negative"] or 0 for r in generated) if generated else None,
+        "total_stars": sum(r["total"] or 0 for r in generated) if generated else None,
         "policy_subtotals": [{"version": k, **vals} for k, vals in sorted(subtotals.items())],
-        "provisional_months": [r["month_label"] for r in rows if r["provisional"] and r["generated"]],
+        "provisional_months": [r["month_label"] for r in provisional],
+        "not_generated_month_labels": [r["month_label"] for r in missing],
         "rows": rows,
     }
