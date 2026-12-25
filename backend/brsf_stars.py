@@ -82,8 +82,8 @@ def criteria_for_month(month: str) -> list:
     """V2-only criteria never appear in a V1 reward month."""
     from brsf_v2 import is_v2
     if is_v2(month):
-        # V2 N03 covers emergencies AND late entries; the V1 name is untouched
-        rows = [(c[0], "Frequent Emergencies / Late Entries", *c[2:]) if c[0] == "N03" else c
+        # V2 N03 covers qualifying emergency leave only; the V1 name is untouched
+        rows = [(c[0], "Frequent Emergency Leave", *c[2:]) if c[0] == "N03" else c
                 for c in CRITERIA]
         rows = [(*c[:5], V2_CAPS.get(c[0], c[5])) for c in rows]
     else:
@@ -681,24 +681,16 @@ async def compute_system_values(employee: dict, month: str) -> dict:
     out["N09"] = await compute_monthly_late_n09(employee["id"], win_start, m_end)
 
     if _v2:
-        # V2 N03 = qualifying emergency leaves + qualifying late entries; more
-        # than two combined occurrences costs a single -3 and one Unsafe Flag.
+        # V2 N03 = qualifying EMERGENCY LEAVE only (late arrivals belong to N09).
+        # Same equivalent-day counting as V1; more than 2.0 equivalent days costs a
+        # single -3 and one Unsafe Flag for the month.
         em_children = out["N03"]["children"]
-        em_count = len({c.get("leave_id") or c.get("key") for c in em_children})
-        late_children = [c for c in out["N09"].get("children") or [] if c.get("counted")]
-        late_count = len({c.get("date") or c.get("key") for c in late_children})
-        combined = em_count + late_count
         out["N03"] = {
-            "value": -3 if combined > 2 else 0,
-            "children": em_children + [{**c, "value": 0, "source": "late_entry"}
-                                       for c in late_children],
-            "note": (f"{em_count} qualifying emergenc{'y' if em_count == 1 else 'ies'} + "
-                     f"{late_count} qualifying late "
-                     f"entr{'y' if late_count == 1 else 'ies'} = {combined} combined "
-                     f"occurrence{'' if combined == 1 else 's'}. Up to 2 allowed."),
-            "combined_frequency": combined,
-            "emergency_count": em_count,
-            "late_count": late_count,
+            "value": -3 if em_equiv > 2.0 else 0,
+            "children": em_children,
+            "note": (f"{em_equiv:g} qualifying emergency leave day(s) this month. "
+                     f"More than 2 days deducts 3 stars."),
+            "emergency_equivalent": em_equiv,
         }
     return out
 

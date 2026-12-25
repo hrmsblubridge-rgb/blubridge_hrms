@@ -121,12 +121,17 @@ def _late_count(lines: dict) -> int:
     return sum(1 for c in (n09.get("system_children") or []) if c.get("counted"))
 
 
-def _emergency_count(lines: dict) -> int:
-    """Qualifying emergency CASES (V2 counts events, not equivalent days)."""
+def _emergency_equivalent(lines: dict) -> float:
+    """Qualifying emergency leave equivalent days (Full Day 1.0 / Half Day 0.5)."""
     n03 = lines.get("N03") or {}
-    return len({c.get("leave_id") or c.get("key")
-                for c in (n03.get("system_children") or [])
-                if c.get("source") != "late_entry"})
+    seen, total = set(), 0.0
+    for c in n03.get("system_children") or []:
+        key = c.get("leave_id") or c.get("key")
+        if key in seen:
+            continue
+        seen.add(key)
+        total += float(c.get("equivalent") or 0)
+    return round(total, 2)
 
 
 def _findings_value(line: dict, findings: list) -> tuple:
@@ -148,7 +153,7 @@ def _findings_value(line: dict, findings: list) -> tuple:
 
 def _deductions(lines: dict, findings: Optional[dict] = None) -> dict:
     """Each verified finding once, as a magnitude. Overrides (original -d or 0)
-    are honoured. N03 uses the V2 trigger: emergency cases + counted late dates > 2."""
+    are honoured. N03 uses the V2 trigger: emergency leave equivalent days > 2.0."""
     rows, total = [], 0
     late_dates = _late_count(lines)
     detail: dict = {}
@@ -175,8 +180,8 @@ def _deductions(lines: dict, findings: Optional[dict] = None) -> dict:
                 weeks += 1
             value = -weeks
         if code == "N03" and line.get("override_value") is None:
-            combined = _emergency_count(lines) + late_dates
-            value = -3 if combined > 2 else 0
+            # V2: emergency leave equivalent days only — late arrivals are N09's.
+            value = -3 if _emergency_equivalent(lines) > 2.0 else 0
         magnitude = abs(int(round(value)))
         if magnitude:
             total += magnitude

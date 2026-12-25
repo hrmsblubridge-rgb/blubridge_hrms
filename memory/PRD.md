@@ -3630,3 +3630,43 @@ V1 (through 2026-09) untouched. No Excel changes, no production deploy, no live 
 - Preview backend now points back at live Atlas (`hrms_blubridge`). The live `admin` password was
   self-changed by the user on 2026-12-24, so the pinned test password only works in the
   isolated test DB.
+
+---
+
+## 2026-12-25 (later) — STAR REWARD V2: N03 POLICY REVISION (COMPLETED, VERIFIED)
+
+Business rule revised: the combined "Emergency + Late Entry" N03 rule introduced earlier
+today is **superseded**. Late arrivals are scored exclusively by N09.
+
+### Revised N03 (V2 months from 2026-10)
+- Name (V2): **"Frequent Emergency Leave"** (V1 keeps "Frequent Emergencies").
+- Automatic, monthly. Source: qualifying Emergency Leave only, reusing the existing
+  equivalent-day counting (Full Day 1.0 / Half Day 0.5).
+- `<= 2.0 equivalent days → 0 stars, no Unsafe Flag`; `> 2.0 → -3 stars once + 1 Unsafe Flag`.
+- Dynamic description: `"<N> qualifying emergency leave day(s) this month. More than 2 days
+  deducts 3 stars."` — no late/combined wording anywhere.
+- Expanded details list emergency leave rows only (Date / Duration / Equivalent); the
+  late-arrival placeholder rows are gone.
+- Manual values stay restricted to 0 / -3 and overrides survive regeneration.
+- N09 untouched: > 3 qualifying late arrivals → -1 once per month, with its own expanded
+  details, 09:30 cutoff, first-half leave exemptions and manual overrides.
+
+### Files modified
+- `backend/brsf_stars.py` — V2 criterion name; V2 N03 block now emergency-equivalent only.
+- `backend/brsf_v2_api.py` — `_emergency_equivalent()` replaces `_emergency_count()`; the V2
+  deduction layer triggers N03 on `> 2.0` emergency equivalent days.
+- `backend/tests/test_v2_policy_corrections.py` — N03 section rewritten to the approved matrix.
+- No frontend change needed (late rows disappeared with the backend children); no Excel change.
+
+### Verification (isolated DB `hrms_starv2_test`; live Atlas restored afterwards)
+- `test_v2_policy_corrections.py` — ALL PASS, including the full approved matrix
+  (0/2/2.5/3/4/5 emergency equivalents × 0–10 late arrivals), half-day cases, flag-once,
+  no duplicate lines/flags on repeated generation, V1 name and wording unchanged.
+- Non-regression all green: acceptance API 96/96, phase2 34/34 + 34/34, calendar/money,
+  validity/snapshot, salary import, leave engine, six-week/ownership, V2 math, **V1 13/13**.
+- Browser (Oct 2026, dummy SHOT3): N03 renamed, description emergency-only, System 0 /
+  Final 0, expanded details exactly `10-10-2026 Full Day 1` and `12-10-2026 Full Day 1`;
+  N09 shows 4 counted late arrivals → -1 with 31-10-2026 still excluded by the first-half
+  leave exemption. Combined deduction from the two criteria = **-1** (was -4).
+- Dummy screenshot employees removed from the isolated DB; no production deploy, no live
+  data change (live Atlas `hrms_blubridge` verified intact: 175 employees, 2317 star lines).

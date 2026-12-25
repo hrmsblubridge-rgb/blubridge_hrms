@@ -121,62 +121,106 @@ async def main():
     check("11d the served line order matches the policy order",
           [l["code"] for l in synced], order)
 
-    print("\n== Issue 3: N03 combined frequency vs N09 ==")
+    print("\n== Issue 3: N03 emergency leave only vs N09 late arrivals ==")
 
-    async def scenario(em_count: int, late_count: int):
+    weekdays = [d for d in (date(2026, 10, 1) + timedelta(days=i) for i in range(31))
+                if d.weekday() < 5]
+    LEAVE_DAYS = weekdays[2:9]          # 05-Oct onwards
+    LATE_DAYS = weekdays[9:21]          # 14-Oct onwards, never a leave date
+
+    async def scenario(em_equiv: float, late_count: int):
         await db.leaves.delete_many({"employee_id": eid})
         await db.attendance.delete_many({"employee_id": eid})
         await db.late_requests.delete_many({"employee_id": eid})
-        for i in range(em_count):
-            d = date(2026, 10, 5) + timedelta(days=i)
+        full, half = int(em_equiv), round(em_equiv - int(em_equiv), 2) >= 0.5
+        for i in range(full + (1 if half else 0)):
+            d, split = LEAVE_DAYS[i], ("First Half" if (half and i == full) else "Full Day")
             await db.leaves.insert_one({
                 "id": str(uuid.uuid4()), "employee_id": eid, "leave_type": "Emergency Leave",
-                "leave_split": "Full Day", "start_date": d.isoformat(), "end_date": d.isoformat(),
+                "leave_split": split, "start_date": d.isoformat(), "end_date": d.isoformat(),
                 "created_at": f"{d.isoformat()}T08:00:00", "reason": "family emergency",
                 "supporting_document_url": "https://files/proof.pdf",
                 "leave_validity": "Valid Leave", "status": "approved"})
         for i in range(late_count):
-            d = date(2026, 10, 19) + timedelta(days=i)
+            d = LATE_DAYS[i]
             await db.attendance.insert_one({
                 "id": str(uuid.uuid4()), "employee_id": eid, "date": d.strftime("%d-%m-%Y"),
                 "check_in_24h": "10:45", "check_in": "10:45", "status": "Present"})
         sysv = await brsf_stars.compute_system_values(emp, MONTH)
         return sysv["N03"], sysv["N09"]
 
-    combos = [(0, 0, 0, 0), (0, 1, 0, 0), (0, 2, 0, 0), (0, 3, -3, 0), (0, 4, -3, -1),
-              (0, 5, -3, -1), (1, 1, 0, 0), (1, 2, -3, 0), (1, 3, -3, 0), (1, 4, -3, -1),
-              (2, 0, 0, 0), (2, 1, -3, 0), (3, 0, -3, 0), (3, 4, -3, -1)]
+    # approved matrix: (emergency equivalent, qualifying late arrivals) -> (N03, N09)
+    combos = [(0, 0, 0, 0), (0, 2, 0, 0), (0, 3, 0, 0), (0, 4, 0, -1), (0, 10, 0, -1),
+              (1, 3, 0, 0), (1, 4, 0, -1), (2, 0, 0, 0), (2, 2, 0, 0), (2, 3, 0, 0),
+              (2, 4, 0, -1), (2, 10, 0, -1), (2.5, 0, -3, 0), (2.5, 4, -3, -1),
+              (3, 0, -3, 0), (3, 3, -3, 0), (3, 4, -3, -1), (5, 10, -3, -1)]
     for em, late, want_n03, want_n09 in combos:
         n03, n09 = await scenario(em, late)
-        check(f"16 E={em} L={late} → N03/N09",
-              (n03["value"], n09["value"]), (want_n03, want_n09))
+        check(f"16 E={em} L={late} -> N03/N09", (n03["value"], n09["value"]),
+              (want_n03, want_n09))
+        check(f"16-flag E={em} L={late}: late arrivals never reach N03",
+              [c for c in n03["children"] if c.get("source") == "late_entry"], [])
 
-    n03, n09 = await scenario(0, 3)
+    check("16h 0.5 emergency day stays unpenalised", (await scenario(0.5, 0))[0]["value"], 0)
+    check("16i 1.5 emergency days stay unpenalised", (await scenario(1.5, 0))[0]["value"], 0)
+    check("16j 4 emergency days deduct exactly -3 once", (await scenario(4, 0))[0]["value"], -3)
+
+    # screenshot scenario: 2 emergency days + 4 qualifying late arrivals
+    n03, n09 = await scenario(2, 4)
     print("   N03 note:", n03["note"])
-    check("17a screenshot scenario: 0 emergencies + 3 late entries → N03 -3",
-          n03["value"], -3)
-    check("17b N09 stays 0 at exactly three qualifying late entries", n09["value"], 0)
-    check("17c the description states the combined frequency",
-          n03["note"], "0 qualifying emergencies + 3 qualifying late entries = 3 combined "
-                       "occurrences. Up to 2 allowed.")
-    check("17d N03 reports the combined counts for the UI",
-          (n03["emergency_count"], n03["late_count"], n03["combined_frequency"]), (0, 3, 3))
+    check("17a screenshot scenario: N03 system star is 0", n03["value"], 0)
+    check("17b screenshot scenario: N09 system star is -1", n09["value"], -1)
+    check("17c the description shows emergency leave days only",
+          n03["note"], "2 qualifying emergency leave day(s) this month. "
+                       "More than 2 days deducts 3 stars.")
+    for word in ("late", "combined", "occurrence"):
+        check(f"17d the description never mentions '{word}'",
+              word in n03["note"].lower(), False)
+    check("17e expanded N03 details list the two emergency leave days only",
+          [(c["date"], c["split"], c["equivalent"]) for c in n03["children"]],
+          [(LEAVE_DAYS[0].isoformat(), "Full Day", 1.0),
+           (LEAVE_DAYS[1].isoformat(), "Full Day", 1.0)])
+    check("17f N09 expanded details still carry the four late dates",
+          len([c for c in n09["children"] if c.get("counted")]), 4)
+    check("17g N03 reports the emergency equivalent for the UI",
+          n03["emergency_equivalent"], 2.0)
+
     await brsf_stars.sync_lines(emp, MONTH)
     r2 = await v2api.compute_v2(emp, MONTH, use_snapshot=False)
     d03 = next(d for d in r2["deductions"] if d["code"] == "N03")
     d09 = next(d for d in r2["deductions"] if d["code"] == "N09")
-    check("24a the main screen and the V2 layer agree on N03",
-          (d03["value"], d09["value"]), (-3, 0))
-    check("24b exactly one Unsafe Flag comes from N03",
-          (r2["unsafe_flags"].count("N03"), "N03" in r2["unsafe_flags"]), (1, True))
-    n03_4, n09_4 = await scenario(0, 4)
-    check("16b four qualifying late entries → N03 -3 and N09 -1",
-          (n03_4["value"], n09_4["value"]), (-3, -1))
+    check("24a the main screen and the V2 layer agree on N03/N09",
+          (d03["value"], d09["value"]), (0, -1))
+    check("24b no Unsafe Flag is raised by N03 at exactly 2 days",
+          "N03" in r2["unsafe_flags"], False)
+    check("24c the two criteria together deduct exactly 1 star",
+          d03["value"] + d09["value"], -1)
+
+    # above the threshold: exactly one -3 and one flag, no duplicates on regeneration
+    await scenario(3, 4)
+    await brsf_stars.sync_lines(emp, MONTH)
+    await brsf_stars.sync_lines(emp, MONTH)
+    r2b = await v2api.compute_v2(emp, MONTH, use_snapshot=False)
+    check("25a 3 emergency days + 4 lates -> N03 -3 and N09 -1",
+          (next(d["value"] for d in r2b["deductions"] if d["code"] == "N03"),
+           next(d["value"] for d in r2b["deductions"] if d["code"] == "N09")), (-3, -1))
+    check("25b repeated generation raises exactly one N03 Unsafe Flag",
+          r2b["unsafe_flags"].count("N03"), 1)
+    n03_rows = await db.brsf_star_lines.count_documents(
+        {"employee_id": eid, "code": "N03", "year": 2026, "month": 10})
+    check("25c repeated generation never duplicates the N03 line", n03_rows, 1)
+
+    check("26a V2 renames N03 to Frequent Emergency Leave",
+          next(c[1] for c in brsf_stars.criteria_for_month(MONTH) if c[0] == "N03"),
+          "Frequent Emergency Leave")
+    check("26b V1 keeps the original N03 name",
+          next(c[1] for c in brsf_stars.criteria_for_month("2026-09") if c[0] == "N03"),
+          "Frequent Emergencies")
     sep = await brsf_stars.compute_system_values(emp, "2026-09")
-    check("31a V1 N03 keeps the emergency-equivalent rule",
+    check("31a V1 N03 keeps the emergency-equivalent rule and wording",
           "equivalent" in (sep["N03"].get("note") or ""), True)
-    check("31b V1 N03 has no combined-frequency fields",
-          "combined_frequency" in sep["N03"], False)
+    check("31b V1 N03 counts emergency leave only",
+          [c for c in sep["N03"]["children"] if c.get("source") == "late_entry"], [])
 
     # manual waiver protection
     await brsf_stars.sync_lines(emp, MONTH)
