@@ -3933,3 +3933,68 @@ click (covered at API level by repeated `sync_lines`), limited-permission stars-
 No Microsoft Excel or LibreOffice is available in this container, so formulas were validated
 structurally (exact formula text, references, protection) and arithmetically (projected values
 recomputed against the backend), **not** by recalculating inside a spreadsheet application.
+
+---
+
+## 2026-12-25 (v4) — Employee Star Reward presentation: Monthly view + Month comparison
+
+### What was built (employee side only)
+New read-only backend module `backend/brsf_employee.py` under the existing
+`/api/employee/star-rewards` prefix (so the Module Visibility guard applies unchanged):
+- `GET /months` — selectable completed months (current and future never listed), the default
+  month (previous completed month, Asia/Kolkata via `get_ist_now`) and the default three-month
+  comparison range.
+- `GET /monthly?month=` — one month: policy version, review weeks, status
+  (`finalized` / `awaiting_hr` / `not_generated` / `ineligible`), the five card values, the
+  ordered criterion rows (category, employee-facing rule, reason, whole-number stars) and
+  per-criterion safe detail (attendance period and breach dates, weekly performance / learning,
+  the research weekly table with hours + average + weekly stars and its conversion note,
+  extra-effort dates, emergency-leave equivalent days, dated late arrivals, weekly research
+  shortfall, monthly innovation / ownership).
+- `GET /comparison?from_month=&to_month=` — chronological rows plus FINALIZED-ONLY consolidated
+  totals, per-policy (V1/V2) finalized subtotals and the provisional month names.
+Every figure comes from `compute_v2` / the stored V1 star lines; the employee layer never
+calculates, never writes and never returns salary, variable pay, payout, cap, monetary split,
+override internals or any other employee's data. Identity is resolved from the session only.
+
+Frontend: `pages/EmployeeStarReward.js` rebuilt with the two approved tabs plus
+`components/brsf/employee/{MonthlyView,MonthComparison,CriterionDetail,EmployeeStarBits}.jsx`.
+The old hero banner, lifetime star total, six-month chart and raw `[Auto · n]` history are gone
+from the employee view; no stored history was deleted. Stale responses are discarded with a
+request-sequence guard, the expanded rows / filter / zero-rules state resets on month change,
+and the Stars column stays visible on a 390px screen. No Admin or HR Admin file was touched
+(`git diff` on `pages/StarReward.js`, `BrsfExportImport.jsx`, `brsf_v2_api.py`, `brsf_v2.py`,
+`brsf_salary.py`, `brsf_excel.py` is empty).
+
+### Verification (isolated DB `hrms_starv2_test`)
+- `backend/tests/test_employee_star_view.py` — **ALL PASS, 85 checks**, including the required
+  numeric acceptance on a controlled 5 January 2027 clock: Oct 68/−1/67 and Nov 66/−1/65
+  finalized with Dec 67/−1/66 awaiting HR → 3 selected / 2 finalized / +134 / −2 / 132, and
+  201 / −3 / 198 after December is finalized. Also: V1 vs V2 split (V1 has no Ownership,
+  V1 subtotal 38 vs V2 132), not-generated ≠ zero, ineligible months, rejection of the current
+  month and of invalid ranges, a 12-month range untruncated, "no financial key reaches the
+  payload", and zero star lines / snapshots created by reading.
+- Regression (all re-run after the change): Excel V2 **364/364**, V1 regression **13/13**,
+  final acceptance **96/96**, phase2 **34/34** and part 2 **34/34**, V2 policy corrections,
+  salary import — all ALL PASS.
+- HTTP security: employee token gets 403 on `/brsf/summary`, `/brsf/v2/variable-pay`,
+  `/brsf/v2/salaries`, `/brsf/export`; an `employee_id` query parameter is ignored; with
+  Module Visibility OFF both employee endpoints return 403.
+- Browser (synthetic employee `sr001`): finalized November view with the research and late
+  breakdowns expanded, provisional (Awaiting HR) view with the amber banner and provisional
+  award label, mixed V1/V2 comparison with policy subtotals, View-month navigation and range
+  retention, V1 month, invalid-range validation and mobile (390px, no page overflow).
+- Testing agent iteration_118: 13 of 14 scenarios passed; the four reported issues
+  (stale comparison result on a validation error, expanded-state leak across months, stray
+  "· Policy V1" dot, mismatched "Not available" sizing, mobile Stars column) were all fixed
+  and re-verified in the browser.
+- Live Atlas restored and checked read-only afterwards: 175 employees, 2,317 star lines,
+  0 V2 results, 0 month locks, live `star_reward` visibility untouched (enabled,
+  SELECTED_ONLY). No production write, no deployment.
+
+### Known limitations
+- The business clock cannot be changed in the preview pod, so the December-2026 acceptance
+  scenario was proved with a patched clock inside the automated suite; the browser evidence uses
+  November 2026 (provisional) and October 2026 (finalized) instead.
+- The employee policy link points at the existing employee Policies page; no new policy content
+  or acknowledgement behaviour was introduced.

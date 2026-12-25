@@ -89,14 +89,17 @@ const EmployeeStarReward = () => {
     const toM = t || to;
     setComparisonError('');
     if (!fromM || !toM) {
+      setComparison(null);
       setComparisonError('Please select both the start and end months.');
       return;
     }
     if (fromM === toM) {
+      setComparison(null);
       setComparisonError('Please select an end month later than the start month.');
       return;
     }
     if (fromM > toM) {
+      setComparison(null);
       setComparisonError('The end month must be later than the start month.');
       return;
     }

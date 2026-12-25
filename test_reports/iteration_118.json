@@ -1,0 +1,50 @@
+{
+  "summary": "Frontend-only E2E of employee My Star Rewards (/employee/star-reward) as sr001 on the isolated DB hrms_starv2_test, at desktop 1920x1080 and mobile 390x844. 13 of the 14 requested checks passed. The only real defect: when the comparison validation fails, the previous comparison result stays on screen next to the error.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "MonthComparison validation", "issue": "With From=To (Oct–Oct) or From>To (Nov→Sep), the inline error appears, but the old result (heading 'September – November 2026', totals, table) stays visible. The selectors show a different range from the data shown, so the page contradicts itself. runComparison() sets the error but never calls setComparison(null).", "selector": "[data-testid='comparison-error'] + [data-testid='comparison-table']", "priority": "MEDIUM"},
+      {"component": "MonthlyView expanded-row state", "issue": "The open state is keyed only by criterion code and is not reset when the month changes. After expanding P05/N09 in Nov 2026 and switching to Sep 2026 (V1, which has no detail), the V1 'Research Hours Attendance' and 'Monthly Late Arrivals' rows still showed the blue 'open' highlight with no chevron and no detail. The same leak applies to the filter and showZero state.", "selector": "[data-testid='breakdown-toggle-P05']", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Monthly view header (V1 month / not-generated month)", "issues": ["When there are no review weeks, the header shows '· Policy V1' with a stray leading middle dot."]},
+      {"screen": "Monthly summary cards (V1)", "issues": ["Recognition 'Not available' is rendered at text-4xl while Award level 'Not available' is text-xl. The sizes don't match and the text crowds the card."]},
+      {"screen": "Mobile 390px breakdown", "issues": ["The Stars column, the key value, is off-screen until the user scrolls the table sideways (scrolling works correctly inside its container). Consider a sticky Stars column or a stacked mobile layout."]}
+    ]
+  },
+  "passed_checks": [
+    "Default: Monthly tab active, select=2026-11, heading November 2026, 5 review weeks, Policy V2, 'Awaiting HR' badge, amber provisional banner above the cards",
+    "Nov cards: +66 / −1 / 65 / Recognition 35 / 'Award level · Provisional' = Research Champion – Advanced",
+    "Oct 2026: Finalized badge, no banner, +68 / −1 / 67, Recognition 25, label 'Award level'",
+    "Sep 2026: Policy V1, Finalized, +20 / −1 / 19, no Ownership row, Recognition and Award level 'Not available'",
+    "Jul 2026: 'Star Rewards Not Generated' empty state with 0 summary cards",
+    "Filters: Earned = 7 positive rows, Deducted = 1 negative row (N09), All = 8; cards identical across all filters",
+    "P05 detail: headers Week/Dates/Eligible days/Total hours/Daily average/Weekly stars, 5 weeks, note '15 weekly stars → 10 monthly stars…'; N09 shows 4 dated late check-ins with reporting time; P06 (no detail) is disabled with no chevron",
+    "toggle-zero-rules: 'View 8 rules…' shows 8 li, label switches to 'Hide', collapses again",
+    "Comparison default: Sep–Nov prefilled, 'September – November 2026', '3 completed months selected', finalized 2 of 3, +88 / −2 / 86 (Sep+Oct only); Nov row shows +66 / −1 / 65 / 35 with Awaiting HR + Provisional; provisional banner text correct",
+    "Validation messages appear for same-month and reversed ranges (but see the stale-result bug)",
+    "Aug–Nov: 4 months, 3 of 4 finalized, +108 / −3 / 105, policy-subtotals V1 (2 months, +40 / −2 / 38) and V2 (1 month, +68 / −1 / 67)",
+    "View month on Oct: switches to the Monthly tab with 2026-10 Finalized; returning keeps Aug–Nov",
+    "No salary/gross/pay/payout/amount/cap/currency text in the rendered page or in /api/employee/star-rewards/* response bodies",
+    "/api/brsf/summary, /api/brsf/v2/variable-pay and /api/brsf/export return 403 with the sr001 token",
+    "Mobile 390: no horizontal page overflow on either tab (scrollWidth 390); breakdown (760px) and comparison (860px) tables scroll inside their containers; selects and Compare usable",
+    "Admin StarReward.js: no uncommitted changes"
+  ],
+  "test_report_links": [],
+  "action_items": [
+    "In EmployeeStarReward.runComparison, call setComparison(null) (or hide stale data) when validation fails, so an old result never shows next to a mismatched From/To; optionally clear it when From/To change before Compare",
+    "Reset the MonthlyView open/filter/showZero state when the month changes (e.g. key MonthlyView by month, or a useEffect on month)",
+    "Cosmetic: drop the leading '·' before Policy when weeks is missing; match the Recognition 'Not available' size to the Award level card"
+  ],
+  "critical_code_review_comments": [
+    "runComparison has no stale-response guard (unlike the monthly fetch): two quick Compare clicks with different ranges could apply out of order. The button is disabled while loading, which limits but does not remove this risk.",
+    "Month selector lists only completed months (current/future are omitted rather than shown disabled). This is acceptable but differs slightly from the 'disabled' wording in the spec."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A (skipped as requested)", "frontend": "93% (13/14 features fully pass; comparison validation partially fails)"},
+  "seed_data_creation": "None. Read-only testing; no data modified.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Login: sr001/Employee@2109 on DB hrms_starv2_test. Fixture: Aug/Sep V1 finalized (+20/−1/19 each), Oct V2 finalized (+68/−1/67, rec 25), Nov V2 awaiting HR (+66/−1/65, rec 35), Jul not generated. Re-verify the stale comparison result after a validation error and the expanded-row state leak across months."
+}

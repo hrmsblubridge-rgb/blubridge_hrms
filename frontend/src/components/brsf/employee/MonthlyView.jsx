@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Clock, ExternalLink, Star, Info } from 'lucide-react';
 import { MonthSelect, StatusBadge, StarValue, signed } from './EmployeeStarBits';
 import { CriterionDetail } from './CriterionDetail';
@@ -22,6 +22,7 @@ const SummaryCard = ({ label, value, tone, testId }) => (
         : tone === 'positive' ? 'text-4xl text-emerald-700'
         : tone === 'negative' ? 'text-4xl text-rose-700'
         : tone === 'text' ? 'text-xl leading-snug text-slate-900'
+        : typeof value === 'string' ? 'text-xl leading-snug text-slate-900'
         : 'text-4xl text-slate-900'}`}>
       {value}
     </p>
@@ -43,6 +44,13 @@ export const MonthlyView = ({ data, months, month, onMonthChange, loading }) => 
   const [open, setOpen] = useState({});
   const [showZero, setShowZero] = useState(false);
 
+  // a new month starts from the approved default presentation
+  useEffect(() => {
+    setOpen({});
+    setShowZero(false);
+    setFilter('all');
+  }, [month]);
+
   const rows = data?.rows || [];
   const zeroRows = useMemo(() => rows.filter((r) => !r.stars), [rows]);
   const activeRows = useMemo(() => {
@@ -59,9 +67,9 @@ export const MonthlyView = ({ data, months, month, onMonthChange, loading }) => 
           {data?.month_label || '—'}
         </h2>
         {data?.weeks ? (
-          <span className="text-base text-slate-500">{data.weeks} review weeks</span>
+          <span className="text-base text-slate-500">{data.weeks} review weeks ·</span>
         ) : null}
-        {data?.version && <span className="text-base text-slate-500">· Policy {data.version}</span>}
+        {data?.version && <span className="text-base text-slate-500">Policy {data.version}</span>}
         {data && <StatusBadge status={data.status} testId="monthly-status-badge" />}
       </div>
       <div className="flex items-center gap-3">
@@ -158,7 +166,7 @@ export const MonthlyView = ({ data, months, month, onMonthChange, loading }) => 
                     <th className="px-5 py-3 text-left font-semibold sm:px-6">Category</th>
                     <th className="px-3 py-3 text-left font-semibold">Policy rule</th>
                     <th className="px-3 py-3 text-left font-semibold">Why you earned or lost stars</th>
-                    <th className="px-5 py-3 text-right font-semibold sm:px-6">Stars</th>
+                    <th className="sticky right-0 bg-slate-50/95 px-5 py-3 text-right font-semibold sm:static sm:bg-transparent sm:px-6">Stars</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -192,7 +200,8 @@ export const MonthlyView = ({ data, months, month, onMonthChange, loading }) => 
                         </td>
                         <td className="px-3 py-4 text-slate-600">{r.rule}</td>
                         <td className="px-3 py-4 text-slate-600">{r.reason}</td>
-                        <td className="px-5 py-4 text-right sm:px-6">
+                        <td className={`sticky right-0 px-5 py-4 text-right sm:static sm:px-6 ${
+                          isOpen ? 'bg-blue-50/90' : 'bg-white'} sm:bg-transparent`}>
                           <StarValue value={r.stars} testId={`breakdown-stars-${r.code}`} />
                         </td>
                       </tr>,
