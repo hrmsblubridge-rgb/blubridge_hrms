@@ -30,8 +30,8 @@ chk "T05a February W=4, 67 stars, cap 13200, reward 13200 (9240 + 3960)" \
     "$(grep -c 'FEB2 W 4 S 67 .*cap 13200 reward 13200.0 learn 9240.0 att 3960.0' /tmp/feb.txt)" 1
 chk "T05b February four-week normalization L=20 P=15 R=12 N=15 payable 10" \
     "$(grep -c 'FEB2 .* L 20 P 15 R 12 N 15 res 10' /tmp/feb.txt)" 1
-chk "T05c February recognition 25 individual / 23 team" \
-    "$(grep -c 'FEB2 .* rec 25 team 23' /tmp/feb.txt)" 1
+chk "T05c February recognition 32 individual / 30 team (Innovation counts 10)" \
+    "$(grep -c 'FEB2 .* rec 32 team 30' /tmp/feb.txt)" 1
 chk "T05d zero extra days → 65 stars and 12000" \
     "$(grep -c 'FEB0 W 4 S 65 .*cap 13200 reward 12000.0 learn 8400.0 att 3600.0' /tmp/feb.txt)" 1
 chk "T05e one extra day → 66 stars and 12000" \
@@ -55,7 +55,7 @@ ov() { curl -s -o /dev/null -w '%{http_code}' -X PUT "$B/brsf/stars/$1/override"
 chk "T24a Full Attendance override +6 accepted" "$(ov "$(ids P01)" 6)" 200
 chk "T26a Full Attendance override +3 rejected" "$(ov "$(ids P01)" 3)" 400
 chk "T24b Innovation override +10 accepted" "$(ov "$(ids P03)" 10)" 200
-chk "T26b Innovation override +4 rejected" "$(ov "$(ids P03)" 4)" 400
+chk "T26b Innovation override +4 accepted (V2 Innovation is 0-10)" "$(ov "$(ids P03)" 4)" 200
 chk "T24c Ownership override 2 accepted" "$(ov "$(ids P07)" 2)" 200
 chk "T26c Ownership override 5 rejected" "$(ov "$(ids P07)" 5)" 400
 chk "T26d Ownership fractional 2.5 rejected" "$(ov "$(ids P07)" 2.5)" 400

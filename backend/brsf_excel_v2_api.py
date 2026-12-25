@@ -5,6 +5,8 @@ month selected in the module decides which of the two runs.
 """
 from __future__ import annotations
 
+import asyncio
+import copy
 from calendar import monthrange
 
 from fastapi import HTTPException
@@ -42,9 +44,15 @@ async def v2_rows(month: str, search: str = "", team: str = "") -> dict:
     computed = []
     m_start, m_end = _month_bounds(month)
     days_in_month = monthrange(m_start.year, m_start.month)[1]
-    for e in emps:
-        result = await compute_v2(e, month)
+
+    async def _one(e):
         lines = await _lines_for(e, month)
+        return e, await compute_v2(e, month, lines_override=copy.deepcopy(lines)), lines
+
+    pairs = []
+    for i in range(0, len(emps), 10):
+        pairs.extend(await asyncio.gather(*[_one(e) for e in emps[i:i + 10]]))
+    for e, result, lines in pairs:
         join = _parse_iso(e.get("date_of_joining"))
         exit_date = _parse_iso(e.get("inactive_date"))
         first_day = max(m_start, join) if join and join > m_start else m_start
@@ -113,6 +121,130 @@ def _distribution_for(code: str, value: int, W: int) -> list:
     return xl2.distribute(value, W)
 
 
+def apply_change_to_line(line: dict, change: dict, user_label: str, batch_id=None) -> dict:
+    """Write one previewed change onto a star line through the existing layers."""
+    if change["target"] == "override":
+        line["override_value"] = validate_override(line, change["imported"])
+        line["override_reason"] = f"Excel Import (V2) — {change.get('filename') or 'workbook'}"
+    elif change["target"] == "manual":
+        line["manual_value"] = validate_monthly_entry(line, change["imported"])
+        line["entry_mode"] = "monthly"
+    elif change["code"] in xl2.RAW_AGGREGATE_CODES:
+        line["manual_value"] = validate_monthly_entry(line, change["imported"])
+        line["entry_mode"] = "monthly"
+        line["excel_raw_stars"] = int(change["imported"])
+        line["excel_distribution"] = change["distribution"]
+        line["excel_batch_id"] = batch_id
+    else:                                       # P05 weekly allocation
+        co = dict(line.get("child_overrides") or {})
+        for child, value in zip(line.get("system_children") or [], change["distribution"]):
+            validate_child_override(line, value)
+            co[child["key"]] = {"value": int(value),
+                                "note": f"Excel monthly allocation ({change['imported']:+d})",
+                                "by": user_label, "at": xl2.utc_now_iso()}
+        line["child_overrides"] = co
+        line["excel_raw_stars"] = int(change["imported"])
+        line["excel_distribution"] = change["distribution"]
+        line["excel_batch_id"] = batch_id
+    return line
+
+
+def _proposed_lines(lines: dict, changes: list) -> dict:
+    """In-memory copy of the employee's lines with the proposed values applied."""
+    proposed = copy.deepcopy(lines)
+    for ch in changes:
+        line = proposed.get(ch["code"])
+        if not line:
+            continue
+        value = int(ch["imported"])
+        if ch["code"] in xl2.CHILD_AGGREGATE_CODES:
+            co = dict(line.get("child_overrides") or {})
+            for child, weekly in zip(line.get("system_children") or [], ch["distribution"]):
+                co[child["key"]] = {"value": int(weekly)}
+            line["child_overrides"] = co
+            line["excel_raw_stars"] = value
+        elif ch["code"] in xl2.RAW_AGGREGATE_CODES:
+            line["excel_raw_stars"] = value
+            line["manual_value"] = value
+            line["entry_mode"] = "monthly"
+            line["final_value"] = float(value)
+        elif ch["code"].startswith("N"):
+            line["override_value"] = float(value)
+            line["final_value"] = float(value)
+        else:
+            line["override_value"] = float(value)
+            line["manual_value"] = float(value)
+            line["final_value"] = float(value)
+    return proposed
+
+
+async def monetary_impact(month: str, current: dict, changes: list) -> dict:
+    """Current vs proposed stars, recognition and reward for every changed employee.
+
+    Both sides come from the authoritative V2 engine; the proposed side runs on an
+    in-memory copy of the lines, so nothing is written.
+    """
+    by_emp: dict = {}
+    for ch in changes:
+        by_emp.setdefault(ch["employee_id"], []).append(ch)
+    rows, cur_total, prop_total, excluded = [], 0.0, 0.0, 0
+    increases = decreases = 0
+    for eid, emp_changes in by_emp.items():
+        cur = current.get(eid)
+        if not cur:
+            continue
+        before = cur["result"]
+        after = await compute_v2(cur["employee"], month, use_snapshot=False,
+                                 lines_override=_proposed_lines(cur["lines"], emp_changes))
+        b_money, a_money = before.get("money") or {}, after.get("money") or {}
+        pending = (a_money.get("configuration_status") or "") != "Configured"
+        b_reward = float(b_money.get("reward_amount") or 0)
+        a_reward = float(a_money.get("reward_amount") or 0)
+        if pending:
+            excluded += 1
+        else:
+            cur_total += b_reward
+            prop_total += a_reward
+            if a_reward > b_reward:
+                increases += 1
+            elif a_reward < b_reward:
+                decreases += 1
+        rows.append({
+            "employee_id": eid,
+            "employee_code": cur["employee"].get("custom_employee_id"),
+            "employee": cur["employee"].get("full_name"),
+            "team": cur["employee"].get("team"),
+            "criteria": ", ".join(sorted({c["code"] for c in emp_changes})),
+            "current_stars": before.get("score"), "proposed_stars": after.get("score"),
+            "current_rating": before.get("rating"), "proposed_rating": after.get("rating"),
+            "reward_level": after.get("level"),
+            "verified_extra_days": after.get("extra_days"),
+            "payout_rate": f"{v2.rating_for(int(after.get('score') or 0), int(after.get('extra_days') or 0))['k']}/11",
+            "applicable_salary": a_money.get("eligible_gross"),
+            "cap": a_money.get("cap"),
+            "current_reward": None if pending else b_reward,
+            "proposed_reward": None if pending else a_reward,
+            "difference": None if pending else round(a_reward - b_reward, 2),
+            "learning_share": a_money.get("learning_share"),
+            "attendance_share": a_money.get("attendance_share"),
+            "current_recognition": (before.get("recognition") or {}).get("individual_recognition"),
+            "proposed_recognition": (after.get("recognition") or {}).get("individual_recognition"),
+            "status": a_money.get("configuration_status") or "Configured",
+            "warnings": (after.get("review_flags") or [])[:3],
+        })
+    rows.sort(key=lambda r: (r["employee"] or ""))
+    return {
+        "rows": rows,
+        "totals": {
+            "employees": len(rows), "increases": increases, "decreases": decreases,
+            "current_reward_total": round(cur_total, 2),
+            "proposed_reward_total": round(prop_total, 2),
+            "net_difference": round(prop_total - cur_total, 2),
+            "excluded_employees": excluded,
+        },
+    }
+
+
 async def build_preview(month: str, content: bytes, filename: str, user: dict) -> dict:
     """Validate an uploaded V2 workbook against the trusted export baseline."""
     parsed = xl2.read_workbook(content)
@@ -132,9 +264,10 @@ async def build_preview(month: str, content: bytes, filename: str, user: dict) -
                    f"Policy {v2.version_for_month(month)}. Please download and upload the "
                    f"corresponding {v2.version_for_month(month)} workbook.")
     if str(info.get("Template Schema Version") or "") != xl2.TEMPLATE_SCHEMA:
-        raise HTTPException(status_code=400,
-                            detail="This workbook was produced by an older template. Download the "
-                                   "current workbook for this month and re-enter the changes.")
+        raise HTTPException(
+            status_code=400,
+            detail="This workbook uses an earlier Star Reward template. Export a fresh workbook "
+                   "for the selected month and reapply your changes.")
 
     batch = await db.brsf_export_batches.find_one({"id": info.get("Export Batch ID")}, {"_id": 0})
     if not batch or batch["month"] != month:
@@ -281,6 +414,7 @@ async def build_preview(month: str, content: bytes, filename: str, user: dict) -
             changes.append(change)
             modified_employees.add(meta_emp)
 
+    money = await monetary_impact(month, current, changes)
     batch_doc = {
         "id": xl2.new_id(), "month": month, "version": "V2", "source": "Excel Import (V2)",
         "filename": filename, "export_batch_id": batch["id"], "effective_weeks": W,
@@ -303,9 +437,11 @@ async def build_preview(month: str, content: bytes, filename: str, user: dict) -
             "no_change": unchanged_cells,
             "errors": len(errors), "conflicts": len(conflicts),
             "review": len(review), "skipped": 0,
+            "pending_salary": money["totals"]["excluded_employees"],
         },
         "changes": changes, "errors": errors + conflicts, "conflicts": conflicts,
         "review": review, "skipped": [],
+        "monetary": money["rows"], "monetary_totals": money["totals"],
         "blocked": bool(errors or conflicts),
     }
 
@@ -340,33 +476,8 @@ async def apply_batch(batch: dict, user: dict) -> dict:
             continue
         prev_final = line.get("final_value")
         try:
-            if ch["target"] == "override":
-                line["override_value"] = validate_override(line, ch["imported"])
-                line["override_reason"] = f"Excel Import (V2) — {batch.get('filename') or 'workbook'}"
-            elif ch["target"] == "manual":
-                line["manual_value"] = validate_monthly_entry(line, ch["imported"])
-                line["entry_mode"] = "monthly"
-            elif ch["code"] in xl2.RAW_AGGREGATE_CODES:
-                line["manual_value"] = validate_monthly_entry(line, ch["imported"])
-                line["entry_mode"] = "monthly"
-                line["excel_raw_stars"] = int(ch["imported"])
-                line["excel_distribution"] = ch["distribution"]
-                line["excel_batch_id"] = batch["id"]
-            else:                                   # P05 / N04 weekly allocation
-                co = dict(line.get("child_overrides") or {})
-                children = line.get("system_children") or []
-                for child, value in zip(children, ch["distribution"]):
-                    validate_child_override(line, value)
-                    co[child["key"]] = {
-                        "value": int(value),
-                        "note": f"Excel monthly allocation ({ch['imported']:+d})",
-                        "by": user.get("full_name") or user.get("username"),
-                        "at": xl2.utc_now_iso(),
-                    }
-                line["child_overrides"] = co
-                line["excel_raw_stars"] = int(ch["imported"])
-                line["excel_distribution"] = ch["distribution"]
-                line["excel_batch_id"] = batch["id"]
+            apply_change_to_line(line, {**ch, "filename": batch.get("filename")},
+                                 user.get("full_name") or user.get("username"), batch["id"])
         except HTTPException as exc:
             failed.append({**ch, "message": exc.detail})
             continue

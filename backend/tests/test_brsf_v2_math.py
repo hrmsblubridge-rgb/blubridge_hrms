@@ -60,7 +60,8 @@ eq("W=4 perfect groups", (b["attendance_group"], b["learning_group"]), (18, 49))
 eq("W=4 perfect score", b["score"], 67)
 rec = recognition(attendance_star=6, research_weekly=[3, 3, 3, 3], extra_days=2, L=4, P=4,
                   innovation=10, R=12, deduction_total=0)
-eq("W=4 perfect recognition", (rec["individual_recognition"], rec["team_contribution"]), (25, 23))
+eq("W=4 perfect recognition (Innovation counts 10)",
+   (rec["individual_recognition"], rec["team_contribution"]), (32, 30))
 cap = cap_for_gross(66000)
 eq("cap 66,000", cap, 13200)
 r = rating_for(b["score"], 2)
@@ -91,7 +92,7 @@ b5 = score_breakdown(attendance_star=6, L=5, P=5, W=5, R=15, innovation=10, owne
 eq("W=5 11h score", (b5["R"], b5["payable_research"], b5["score"]), (15, 10, 67))
 rec5 = recognition(attendance_star=6, research_weekly=[3] * 5, extra_days=2, L=5, P=5,
                    innovation=10, R=15, deduction_total=0)
-eq("W=5 11h recognition", (rec5["individual_recognition"], rec5["team_contribution"]), (31, 26))
+eq("W=5 11h recognition", (rec5["individual_recognition"], rec5["team_contribution"]), (38, 33))
 eq("W=5 11h payout at 55,000",
    float(reward_amount(cap_for_gross(55000), rating_for(67, 2)["k"])), 11000.0)
 
@@ -101,20 +102,20 @@ b5b = score_breakdown(attendance_star=6, L=5, P=5, W=5, R=10, innovation=10, own
 eq("W=5 10.5h score", (b5b["R"], b5b["payable_research"], b5b["score"]), (10, 8, 65))
 rec5b = recognition(attendance_star=6, research_weekly=[2] * 5, extra_days=2, L=5, P=5,
                     innovation=10, R=10, deduction_total=0)
-eq("W=5 10.5h recognition", (rec5b["individual_recognition"], rec5b["team_contribution"]), (26, 26))
+eq("W=5 10.5h recognition", (rec5b["individual_recognition"], rec5b["team_contribution"]), (33, 33))
 eq("W=5 10.5h payout at 45,000",
    float(reward_amount(cap_for_gross(45000), rating_for(65, 2)["k"])), 8181.82)
 
 # ---- recognition examples with E=5 / E=7
 eq("W=5 E=5 recognition", (lambda r: (r["individual_recognition"], r["team_contribution"]))(
     recognition(attendance_star=6, research_weekly=[3] * 5, extra_days=5, L=5, P=5,
-                innovation=10, R=15, deduction_total=0)), (34, 29))
+                innovation=10, R=15, deduction_total=0)), (41, 36))
 eq("W=4 E=5 recognition", (lambda r: (r["individual_recognition"], r["team_contribution"]))(
     recognition(attendance_star=6, research_weekly=[3] * 4, extra_days=5, L=4, P=4,
-                innovation=10, R=12, deduction_total=0)), (28, 26))
+                innovation=10, R=12, deduction_total=0)), (35, 33))
 eq("W=5 E=7 recognition", (lambda r: (r["individual_recognition"], r["team_contribution"]))(
     recognition(attendance_star=6, research_weekly=[3] * 5, extra_days=7, L=5, P=5,
-                innovation=10, R=15, deduction_total=0)), (36, 31))
+                innovation=10, R=15, deduction_total=0)), (43, 38))
 eq("payable-only research override earns no extra recognition",
    recognition(attendance_star=6, research_weekly=[3, 3, 3, 1], extra_days=2, L=4, P=4,
                innovation=10, R=10, deduction_total=0)["individual_recognition"],

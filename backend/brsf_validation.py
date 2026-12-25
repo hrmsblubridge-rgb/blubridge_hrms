@@ -63,13 +63,13 @@ V2_STATIC_PARENT_RANGE = {
     "P01": (0, 6), "P02": (0, 15), "P03": (0, 10), "P04": (0, 20),
     "P05": (0, 10), "P06": (0, 5), "P07": (0, 4),
 }
-V2_PARENT_ALLOWED = {"P01": [0, 6], "P03": [0, 10]}
+V2_PARENT_ALLOWED = {"P01": [0, 6]}      # V2 Innovation accepts every value 0-10
 V2_CHILD_ALLOWED = {"P02": [0, 3], "P04": [0, 4], "P05": [0, 1, 2, 3], "P06": [0, 1]}
 V2_MESSAGES = {
     "P01": "Full Attendance stars can only be 0 or +6.",
     "P02_weekly": "Performance weekly stars can only be 0 or +3.",
     "P02_monthly": "Performance monthly stars must be between 0 and +15.",
-    "P03": "Innovation stars can only be 0 or +10 per month.",
+    "P03": "Innovation stars must be between 0 and +10 per month.",
     "P04_weekly": "Learning weekly stars can only be 0 or +4.",
     "P04_monthly": "Learning monthly stars must be between 0 and +20.",
     "P05": "Weekly Research Engagement stars can only be 0, +1, +2 or +3.",

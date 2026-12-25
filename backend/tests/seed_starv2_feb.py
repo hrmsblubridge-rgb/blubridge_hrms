@@ -71,7 +71,7 @@ async def main():
                  entry_mode="weekly", weekly=weekly, final_value=len(weekly)),
             line(eid, "P02", "Performance", 1, "manual", "weekly", 5,
                  entry_mode="weekly", weekly=weekly, final_value=len(weekly)),
-            line(eid, "P03", "Innovation", 1, "manual", "monthly", 3, manual_value=3, final_value=3),
+            line(eid, "P03", "Innovation", 10, "manual", "monthly", 10, manual_value=10, final_value=10),
             line(eid, "P07", "Ownership", 1, "manual", "monthly", 4, manual_value=4, final_value=4),
             line(eid, "P05", "Research Hours Attendance", 1, "automated", "weekly", 5,
                  system_children=research, system_value=4, final_value=4),

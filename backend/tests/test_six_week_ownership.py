@@ -167,8 +167,8 @@ async def main():
              entry_mode="weekly", weekly=weekly, final_value=len(weekly)),
         line(eid, month, "P02", "Performance", 1, "manual", "weekly", 5,
              entry_mode="weekly", weekly=weekly, final_value=len(weekly)),
-        line(eid, month, "P03", "Innovation", 1, "manual", "monthly", 3,
-             manual_value=3, final_value=3),
+        line(eid, month, "P03", "Innovation", 10, "manual", "monthly", 10,
+             manual_value=10, final_value=10),
         line(eid, month, "P07", "Ownership", 1, "manual", "monthly", 4,
              manual_value=4, final_value=4),
         line(eid, month, "P05", "Research Hours Attendance", 1, "automated", "weekly", 5,
@@ -217,7 +217,7 @@ async def main():
                                         r["breakdown"]["payable_research"], r["ownership"])), True)
     check("7k recognition uses the five effective weekly achievements",
           (r["recognition"]["individual_recognition"], r["recognition"]["team_contribution"]),
-          (31, 26))
+          (38, 33))
 
     # no two verified extra days
     await db.brsf_star_lines.update_one({"employee_id": eid, "code": "P06"},

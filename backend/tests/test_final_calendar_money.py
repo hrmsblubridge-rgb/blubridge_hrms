@@ -125,8 +125,8 @@ print("\n== 7. Recognition rules ==")
 weekly_full = [3, 3, 3, 3]
 rec_full = v2.recognition(attendance_star=6, research_weekly=weekly_full, extra_days=2,
                           L=4, P=4, innovation=10, R=12, deduction_total=0)
-check("7a perfect four-week recognition 25 individual / 23 team",
-      (rec_full["individual_recognition"], rec_full["team_contribution"]), (25, 23))
+check("7a perfect four-week recognition 32 individual / 30 team (Innovation counts 10)",
+      (rec_full["individual_recognition"], rec_full["team_contribution"]), (32, 30))
 check("7b Full Attendance adds +6 to both recognition scores",
       [v2.recognition(attendance_star=6, research_weekly=[], extra_days=0, L=0, P=0,
                       innovation=0, R=0, deduction_total=0)[k]

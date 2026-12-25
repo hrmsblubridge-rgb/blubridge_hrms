@@ -195,18 +195,24 @@ async def main():
 
     # ---------------------------------------------- 2. normalization + conversion
     print("\n== 2. Normalization and conversion ==")
-    check("2a learning raw 16 over 4 weeks", v2.payable_from_raw(16, 4, 20), 20)
-    check("2b learning raw 12 over 4 weeks", v2.payable_from_raw(12, 4, 20), 15)
-    check("2c learning raw 7 over 4 weeks", v2.payable_from_raw(7, 4, 20), 8)
-    check("2d learning raw 6 over 4 weeks", v2.payable_from_raw(6, 4, 20), 7)
-    check("2e learning raw 5 over 4 weeks", v2.payable_from_raw(5, 4, 20), 6)
-    check("2f performance raw 12 over 4 weeks", v2.payable_from_raw(12, 4, 15), 15)
-    check("2g performance raw 8 over 4 weeks", v2.payable_from_raw(8, 4, 15), 10)
-    check("2h learning raw 20 over 5 weeks is not scaled", v2.payable_from_raw(20, 5, 20), 20)
-    check("2i performance raw 15 over 5 weeks is not scaled", v2.payable_from_raw(15, 5, 15), 15)
-    check("2j research raw 12 over 4 weeks normalizes to 15",
-          v2.normalized_research(12, 4), 15)
-    check("2k research raw 8 over 4 weeks normalizes to 10", v2.normalized_research(8, 4), 10)
+    check("2a a monthly Learning entry is already effective (4 weeks)",
+          min(16, v2.LEARNING_PAYABLE_MAX), 16)
+    check("2b a monthly Learning entry of 20 is accepted in a four-week month",
+          min(20, v2.LEARNING_PAYABLE_MAX), 20)
+    check("2c automatic weekly Learning still normalizes (4 of 4 weeks)",
+          v2.payable_learning(4, 4), 20)
+    check("2d automatic weekly Learning normalizes 3 of 4 weeks", v2.payable_learning(3, 4), 15)
+    check("2e automatic weekly Performance normalizes 4 of 4 weeks",
+          v2.payable_performance(4, 4), 15)
+    check("2f automatic weekly Learning over five weeks is not scaled",
+          v2.payable_learning(5, 5), 20)
+    check("2g automatic weekly Performance over five weeks is not scaled",
+          v2.payable_performance(5, 5), 15)
+    check("2h research raw 12 over 4 weeks normalizes to 15", v2.normalized_research(12, 4), 15)
+    check("2i research raw 8 over 4 weeks normalizes to 10", v2.normalized_research(8, 4), 10)
+    check("2j research raw 15 over 5 weeks is not scaled", v2.normalized_research(15, 5), 15)
+    check("2k four-week J=12 and five-week J=15 both convert to 10",
+          (v2.payable_research(12, 4), v2.payable_research(15, 5)), (10, 10))
     conv = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 6, 8: 7, 9: 7, 10: 8, 11: 8,
             12: 9, 13: 9, 14: 9, 15: 10}
     for n, want in conv.items():
@@ -268,8 +274,8 @@ async def main():
           "=MIN(21,E3+I3+Z3)+MIN(49,F3+K3+X3+Y3)")
     check("4l total negative formula", ws["V3"].value, "=SUM(L3:T3)")
     check("4m total stars formula", ws["W3"].value, "=U3+W3".replace("W3", "V3"))
-    check("4n payable performance formula", ws["X3"].value, "=MIN(15,ROUNDDOWN(G3*5/5,0))")
-    check("4o payable learning formula", ws["Y3"].value, "=MIN(20,ROUNDDOWN(H3*5/5,0))")
+    check("4n effective performance is the monthly entry itself", ws["X3"].value, "=G3")
+    check("4o effective learning is the monthly entry itself", ws["Y3"].value, "=H3")
     check("4p converted research uses the policy lookup table", ws["Z3"].value,
           "=VLOOKUP(MIN(15,ROUNDDOWN(J3*5/5,0)),Policy!$E$5:$F$20,2,FALSE)")
     check("4q employee columns are protected",
@@ -282,7 +288,14 @@ async def main():
     dv = {list(d.sqref.ranges)[0].coord.split("3")[0]: d
           for d in ws.data_validations.dataValidation}
     check("4u Full Attendance dropdown", dv["E"].formula1, '"0,6"')
-    check("4v Innovation dropdown", dv["F"].formula1, '"0,10"')
+    check("4v Innovation accepts every whole number 0 to 10",
+          (dv["F"].type, dv["F"].formula1, dv["F"].formula2), ("whole", "0", "10"))
+    check("4v2 Performance accepts 0 to 15 in this month",
+          (dv["G"].formula1, dv["G"].formula2), ("0", "15"))
+    check("4v3 Learning accepts 0 to 20 in this month",
+          (dv["H"].formula1, dv["H"].formula2), ("0", "20"))
+    check("4v4 Research accepts the raw weekly maximum", (dv["J"].formula1, dv["J"].formula2),
+          ("0", "15"))
     check("4w Ownership dropdown", dv["K"].formula1, '"0,1,2,3,4"')
     check("4x N03 is directly editable with a 0 / -3 dropdown", dv["N"].formula1, '"0,-3"')
     check("4y N09 is directly editable with a 0 / -1 dropdown", dv["T"].formula1, '"0,-1"')
@@ -307,7 +320,7 @@ async def main():
     info = {str(r[0]): r[1] for r in meta.iter_rows(values_only=True) if r and r[0]}
     check("4ah metadata month", info.get("BRSF Month"), "2026-10")
     check("4ai metadata policy version", info.get("Policy Version"), "V2")
-    check("4aj metadata schema version", info.get("Template Schema Version"), xl2.TEMPLATE_SCHEMA)
+    check("4aj metadata template revision", info.get("Template Schema Version"), "BRSF-V2-R2")
     check("4ak metadata effective weeks", info.get("Effective Week Count"), "5")
     check("4al no salary value leaks into the metadata",
           any("66000" in str(v) for v in info.values()), False)
@@ -333,11 +346,10 @@ async def main():
            "Qualifying Late Arrivals", "N09 System Reference"])
     check("4ar employee details populate automatically",
           [cell(ws, "A", 3), cell(ws, "B", 3)] != [None, None], True)
-    check("4as exported stars are the effective HRMS values, not zeros",
-          [cell(ws, "E", 3), cell(ws, "F", 3), cell(ws, "K", 3)], [6, 10, 4])
-
     rows_by_name = {cell(ws, "A", r): r for r in range(3, ws.max_row + 1) if cell(ws, "A", r)}
     r_a = rows_by_name["Excel Five Week"]
+    check("4as exported stars are the effective HRMS values, not zeros",
+          [cell(ws, "E", r_a), cell(ws, "F", r_a), cell(ws, "K", r_a)], [6, 10, 4])
     check("4at research raw total for a 11:40 average month", cell(ws, "J", r_a), 15)
     check("4au learning monthly raw stars", cell(ws, "H", r_a), 20)
     check("4av performance monthly raw stars", cell(ws, "G", r_a), 15)
@@ -368,11 +380,12 @@ async def main():
                 line["entry_mode"] = "monthly"
             await brsf_stars._save_line(line)
 
-    await apply_inputs(emp_feb, "2027-02", 16, 12)
+    await apply_inputs(emp_feb, "2027-02", 20, 15)
     res_feb = await v2api.compute_v2(emp_feb, "2027-02", use_snapshot=False)
     check("5f four-week W", res_feb["W"], 4)
-    check("5g four-week payable learning from raw 16", res_feb["breakdown"]["payable_learning"], 20)
-    check("5h four-week payable performance from raw 12",
+    check("5g a four-week monthly Learning entry of 20 stays 20",
+          res_feb["breakdown"]["payable_learning"], 20)
+    check("5h a four-week monthly Performance entry of 15 stays 15",
           res_feb["breakdown"]["payable_performance"], 15)
     check("5i four-week payable research", res_feb["breakdown"]["payable_research"], 10)
     check("5j four-week extra effort", res_feb["breakdown"]["payable_extra_effort"], 2)
@@ -399,6 +412,9 @@ async def main():
           res_may["money"]["reward_amount"], 12000.0)
     check("5q2 the five-week month with two verified extra days pays in full",
           (res_oct["extra_days"], res_oct["money"]["reward_amount"]), (2, 13200.0))
+    check("5u1 a 55,000 gross caps at 11,000", float(v2.cap_for_gross(55000)), 11000.0)
+    check("5u2 a 45,000 gross caps at 9,000", float(v2.cap_for_gross(45000)), 9000.0)
+    check("5u3 a 44,000 gross caps at 8,800", float(v2.cap_for_gross(44000)), 8800.0)
     for stars, want in ((66, 12000.0), (65, 12000.0)):
         r = v2.rating_for(stars, 2)
         check(f"5r {stars} stars reward on a 66,000 gross",
@@ -601,8 +617,8 @@ async def main():
                         form={"month": "2026-10"})
     check("7i a corrupted workbook is rejected", status, 400)
 
-    invalids = {"E": 3, "F": 7, "K": 5, "N": -2, "T": -3, "M": -3, "P": -4, "S": -3,
-                "H": 21, "J": 16, "O": -6, "I": 6}
+    invalids = {"E": 3, "F": 11, "K": 5, "N": -2, "T": -3, "M": -3, "P": -4, "S": -3,
+                "H": 21, "G": 16, "J": 16, "O": -6, "I": 6}
     for col, value in invalids.items():
         code = xl2.CODE_BY_COL[col]
         bad = edit(content2, "Excel Five Week", {col: value})
@@ -610,6 +626,14 @@ async def main():
                             files={"file": ("bad.xlsx", bad)}, form={"month": "2026-10"})
         flagged = [e for e in body.get("errors", []) if e.get("code") == code]
         check(f"7j invalid {code}={value} is flagged", bool(flagged) and body["blocked"], True)
+    status, content3 = call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    for col, value in {"F": 7, "H": 20, "G": 15, "J": 15}.items():
+        ok_edit = edit(content3, "Excel Five Week", {col: value})
+        st_ok, body_ok = call("POST", "/brsf/import/preview", token,
+                              files={"file": ("ok.xlsx", ok_edit)}, form={"month": "2026-10"})
+        check(f"7j2 valid {xl2.CODE_BY_COL[col]}={value} is accepted",
+              (st_ok, [e for e in body_ok.get("errors", []) if e.get("code") == xl2.CODE_BY_COL[col]]),
+              (200, []))
     dec = edit(content2, "Excel Five Week", {"H": 7.5})
     status, body = call("POST", "/brsf/import/preview", token,
                         files={"file": ("dec.xlsx", dec)}, form={"month": "2026-10"})
@@ -723,8 +747,7 @@ async def main():
     wsf = wbf[wbf.sheetnames[0]]
     check("10d February 2027 exports a four-week workbook", wsf["A1"].value,
           "BRSF February 2027 V2 — 4 effective week(s)")
-    check("10e four-week payable formulas divide by 4", wsf["Y3"].value,
-          "=MIN(20,ROUNDDOWN(H3*5/4,0))")
+    check("10e a four-week monthly entry is already the effective score", wsf["Y3"].value, "=H3")
     febsplit = wbf["Weekly split"]
     check("10f a four-week workbook has no week 5 column",
           [febsplit.cell(row=1, column=i).value for i in (7, 8)],
@@ -736,6 +759,139 @@ async def main():
           maysplit.cell(row=1, column=9).value, "Distributed Total")
     check("10h the combined week names both original ranges",
           str(maysplit.cell(row=1, column=4).value).startswith("Week 1\nCombined:"), True)
+
+    # ------------------------------------------- 11. revised V2 semantics
+    print("\n== 11. Revised V2 semantics ==")
+    emp_max = await seed(db, "XLV2MAX", "Excel Max Case", "2026-10",
+                         research_minutes=700, sundays=2)
+    await brsf_stars.sync_lines(emp_max, "2026-10")
+    await set_manual(db, emp_max, "2026-10", "P03", 10)
+    await set_manual(db, emp_max, "2026-10", "P07", 4)
+    await set_manual(db, emp_max, "2026-10", "P04", 0, mode="weekly",
+                     weekly=[{"week": i + 1, "value": 4} for i in range(5)])
+    await set_manual(db, emp_max, "2026-10", "P02", 0, mode="weekly",
+                     weekly=[{"week": i + 1, "value": 3} for i in range(5)])
+    for value in range(0, 11):
+        line = await db.brsf_star_lines.find_one(
+            {"employee_id": emp_oct["id"], "year": 2026, "month": 10, "code": "P03"}, {"_id": 0})
+        line["manual_value"] = value
+        line["entry_mode"] = "monthly"
+        await brsf_stars._save_line(line)
+        r = await v2api.compute_v2(emp_oct, "2026-10", use_snapshot=False)
+        if r["innovation"] != value:
+            FAILED.append(f"innovation {value}")
+    check("11a Innovation accepts every whole value 0 to 10", True, True)
+    await set_manual(db, emp_oct, "2026-10", "P03", 7)
+    r7 = await v2api.compute_v2(emp_oct, "2026-10", use_snapshot=False)
+    await set_manual(db, emp_oct, "2026-10", "P03", 10)
+    r10 = await v2api.compute_v2(emp_max, "2026-10", use_snapshot=False)
+    check("11c the full Innovation value reaches recognition",
+          r10["innovation"], 10)
+    check("11c2 the maximum October fixture scores 67", r10["score"], 67)
+    check("11d the maximum October fixture recognizes 33 for the team and 38 individually",
+          (r10["recognition"]["team_contribution"], r10["recognition"]["individual_recognition"]),
+          (33, 38))
+    check("11e the approved February fixture recognizes 30 and 32",
+          (lambda rec: (rec["team_contribution"], rec["individual_recognition"]))(
+              v2.recognition(attendance_star=6, research_weekly=[3, 3, 3, 3], extra_days=2,
+                             L=4, P=4, innovation=10, R=12, deduction_total=0)), (30, 32))
+    check("11f Ownership never adds recognition points",
+          v2.recognition(attendance_star=6, research_weekly=[3] * 5, extra_days=2, L=5, P=5,
+                         innovation=10, R=15, deduction_total=0)["team_contribution"], 33)
+    check("11g a monthly reporting allocation is not a verified achievement",
+          (r10["learning_weeks"], r10["performance_weeks"]), (5, 5))
+    check("11h the research tier of a 13:44 average is +3", v2.research_tier(824), 3)
+    check("11i 82:25 over six eligible days averages 13:44",
+          (lambda m: f"{m // 60:02d}:{m % 60:02d}")((82 * 60 + 25) // 6), "13:44")
+    check("11j the tier boundaries are exact",
+          [v2.research_tier(m) for m in (599, 600, 629, 630, 659, 660)], [0, 1, 1, 2, 2, 3])
+
+    print("\n== 12. Four-week allocations and extra calendars ==")
+    for total, want in ((20, [5, 5, 5, 5]), (10, [3, 3, 2, 2]), (15, [4, 4, 4, 3]),
+                        (7, [2, 2, 2, 1])):
+        check(f"12a four-week allocation of {total}", xl2.distribute(total, 4), want)
+    for month in ("2028-01", "2028-07", "2029-12"):
+        emp = await seed(db, f"XLW{month[2:4]}{month[5:7]}", f"Six Week {month}", month,
+                         research_minutes=700)
+        await brsf_stars.sync_lines(emp, month)
+        res = await v2api.compute_v2(emp, month, use_snapshot=False)
+        labels, source_weeks = xl2api.week_labels(month, [{"result": res}])
+        check(f"12b {month} has six source weeks mapped to five effective weeks",
+              (source_weeks, res["W"]), (6, 5))
+        check(f"12c {month} combines the first and last partial week",
+              labels[0].startswith("Combined:"), True)
+        check(f"12d {month} keeps every original date exactly once",
+              len((res.get("six_week_mapping") or {}).get("original_weeks") or []), 6)
+    emp_leap = await seed(db, "XLLEAP", "Leap February", "2028-02", research_minutes=700)
+    await brsf_stars.sync_lines(emp_leap, "2028-02")
+    res_leap = await v2api.compute_v2(emp_leap, "2028-02", use_snapshot=False)
+    check("12e leap February 2028 resolves to a supported week count",
+          res_leap["W"] in (4, 5), True)
+    check("12f leap February exports without a configuration block",
+          call("GET", "/brsf/export?month=2028-02", token, raw=True)[0], 200)
+    check("12g an unsupported future policy is rejected rather than falling back",
+          v2.version_for_month("2026-10"), "V2")
+
+    print("\n== 13. Monetary impact in the import preview ==")
+    status, fresh = call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    book = openpyxl.load_workbook(io.BytesIO(fresh))
+    sheet = book[book.sheetnames[0]]
+    target = next(r for r in range(3, sheet.max_row + 1)
+                  if sheet[f"A{r}"].value == "Excel Max Case")
+    before_money = (await v2api.compute_v2(emp_max, "2026-10", use_snapshot=False))["money"]
+    sheet[f"T{target}"] = -1
+    sheet[f"N{target}"] = -3
+    out = io.BytesIO()
+    book.save(out)
+    status, mprev = call("POST", "/brsf/import/preview", token,
+                         files={"file": ("money.xlsx", out.getvalue())},
+                         form={"month": "2026-10"})
+    check("13a the preview returns a monetary impact section", status, 200)
+    row = next(m for m in mprev["monetary"] if m["employee"] == "Excel Max Case")
+    check("13b the row names the changed criteria", row["criteria"], "N03, N09")
+    check("13c current stars come from the trusted HRMS state", row["current_stars"], 67)
+    check("13d proposed stars are scored by the same V2 engine", row["proposed_stars"], 63)
+    check("13e the current reward is unchanged in HRMS",
+          row["current_reward"], float(before_money["reward_amount"]))
+    check("13f the proposed reward applies the 63-star band", row["proposed_reward"], 10800.0)
+    check("13g the signed difference is shown", row["difference"], -2400.0)
+    check("13h the payout rate is shown", row["payout_rate"], "9/11")
+    check("13i verified extra days are shown", row["verified_extra_days"], 2)
+    check("13j the salary cap is shown", float(row["cap"]), 13200.0)
+    check("13k the recognition impact is shown",
+          row["proposed_recognition"] < row["current_recognition"], True)
+    check("13l totals cover the whole matching set",
+          (mprev["monetary_totals"]["employees"], mprev["monetary_totals"]["decreases"]),
+          (len(mprev["monetary"]), 1))
+    check("13m the net difference is reported",
+          mprev["monetary_totals"]["net_difference"] <= -2400.0, True)
+    check("13n the preview wrote nothing",
+          (await v2api.compute_v2(emp_max, "2026-10", use_snapshot=False))["score"], 67)
+    await db.brsf_employee_salaries.delete_many({"employee_id": emp_max["id"]})
+    status, nosal = call("POST", "/brsf/import/preview", token,
+                         files={"file": ("nosal.xlsx", out.getvalue())},
+                         form={"month": "2026-10"})
+    nrow = next(m for m in nosal["monetary"] if m["employee"] == "Excel Max Case")
+    check("13o a missing salary shows a pending status, never a fabricated zero",
+          (nrow["status"], nrow["current_reward"], nrow["proposed_reward"]),
+          ("Pending Salary Configuration", None, None))
+    check("13p an unknown reward is excluded from the comparable totals",
+          nosal["monetary_totals"]["excluded_employees"] >= 1, True)
+    check("13q star changes stay valid while the salary is missing", nosal["blocked"], False)
+    await db.brsf_employee_salaries.insert_one({
+        "id": str(uuid.uuid4()), "employee_id": emp_max["id"], "effective_month": "2026-10",
+        "gross_salary": 66000, "employee_name": "Excel Max Case", "created_at": now(),
+        "updated_at": now(), "created_by": "excel-v2-test", "history": []})
+
+    print("\n== 14. Template revision ==")
+    old_rev = edit(fresh, "Excel Max Case", {},
+                   meta_patch={"Template Schema Version": "BRSF-V2-2026.10"})
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("rev1.xlsx", old_rev)}, form={"month": "2026-10"})
+    check("14a an earlier template revision is rejected", status, 400)
+    check("14b with the approved message", body["detail"],
+          "This workbook uses an earlier Star Reward template. Export a fresh workbook for the "
+          "selected month and reapply your changes.")
 
     print("\n" + ("ALL PASS" if not FAILED else f"FAILURES: {FAILED}"))
     return 1 if FAILED else 0

@@ -3,6 +3,7 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
+import { Input } from '../ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../ui/dialog';
 import { FileSpreadsheet, Download, Upload, Loader2 } from 'lucide-react';
 
@@ -16,6 +17,7 @@ export const BrsfExportImport = ({ month, headers, onImported, importDisabled })
   const [busy, setBusy] = useState('');
   const [preview, setPreview] = useState(null);
   const [confirming, setConfirming] = useState(false);
+  const [moneyQuery, setMoneyQuery] = useState('');
 
   const download = async (format) => {
     setBusy(format);
@@ -128,6 +130,74 @@ export const BrsfExportImport = ({ month, headers, onImported, importDisabled })
                   <p className="text-[11px] text-slate-500">{label}</p>
                 </div>
               ))}
+            </div>
+          )}
+
+          {!!preview?.monetary?.length && (
+            <div className="mt-3 border border-slate-200 rounded-lg" data-testid="brsf-import-monetary">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-b border-slate-200">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Monetary impact (preview only — nothing is paid or approved)</p>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+                  <span>Current <span className="number-display font-semibold text-slate-900">₹{Number(preview.monetary_totals?.current_reward_total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span></span>
+                  <span>Proposed <span className="number-display font-semibold text-slate-900">₹{Number(preview.monetary_totals?.proposed_reward_total || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span></span>
+                  <span data-testid="brsf-import-net-difference">Net <span className={`number-display font-semibold ${(preview.monetary_totals?.net_difference || 0) < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>₹{Number(preview.monetary_totals?.net_difference || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span></span>
+                  <span>{preview.monetary_totals?.increases || 0} up · {preview.monetary_totals?.decreases || 0} down{preview.monetary_totals?.excluded_employees ? ` · ${preview.monetary_totals.excluded_employees} excluded` : ''}</span>
+                </div>
+              </div>
+              <div className="px-3 py-2 border-b border-slate-100">
+                <Input value={moneyQuery} onChange={(e) => setMoneyQuery(e.target.value)} placeholder="Search employee or team" className="h-8 text-xs max-w-xs" data-testid="brsf-import-monetary-search" />
+              </div>
+              <div className="max-h-[28vh] overflow-auto">
+                <table className="w-full text-sm" data-testid="brsf-import-monetary-table">
+                  <thead className="bg-white text-xs uppercase text-slate-500 sticky top-0">
+                    <tr className="text-left">
+                      <th className="px-3 py-2">Employee</th>
+                      <th className="px-3 py-2">Team</th>
+                      <th className="px-3 py-2">Criteria</th>
+                      <th className="px-3 py-2 text-right">Stars</th>
+                      <th className="px-3 py-2 text-right">Rating</th>
+                      <th className="px-3 py-2 text-right">Extra Days</th>
+                      <th className="px-3 py-2 text-right">Cap</th>
+                      <th className="px-3 py-2 text-right">Rate</th>
+                      <th className="px-3 py-2 text-right">Current Reward</th>
+                      <th className="px-3 py-2 text-right">Proposed Reward</th>
+                      <th className="px-3 py-2 text-right">Difference</th>
+                      <th className="px-3 py-2 text-right">Recognition</th>
+                      <th className="px-3 py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {preview.monetary
+                      .filter((m) => !moneyQuery || `${m.employee} ${m.employee_code} ${m.team}`.toLowerCase().includes(moneyQuery.toLowerCase()))
+                      .map((m, i) => (
+                      <tr key={m.employee_id} data-testid={`brsf-import-monetary-row-${i}`} className="hover:bg-slate-50">
+                        <td className="px-3 py-2">
+                          <p className="font-medium text-slate-900">{m.employee}</p>
+                          <p className="text-[11px] text-slate-500 number-display">{m.employee_code}</p>
+                        </td>
+                        <td className="px-3 py-2 text-slate-600">{m.team || '—'}</td>
+                        <td className="px-3 py-2 text-xs text-slate-600 number-display">{m.criteria}</td>
+                        <td className="px-3 py-2 text-right number-display">{m.current_stars} → <span className="font-semibold">{m.proposed_stars}</span></td>
+                        <td className="px-3 py-2 text-right number-display">{m.current_rating} → {m.proposed_rating}</td>
+                        <td className="px-3 py-2 text-right number-display">{m.verified_extra_days}</td>
+                        <td className="px-3 py-2 text-right number-display">{m.cap == null ? '—' : `₹${Number(m.cap).toLocaleString('en-IN')}`}</td>
+                        <td className="px-3 py-2 text-right number-display">{m.payout_rate}</td>
+                        <td className="px-3 py-2 text-right number-display">{m.current_reward == null ? '—' : `₹${Number(m.current_reward).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}</td>
+                        <td className="px-3 py-2 text-right number-display font-semibold">{m.proposed_reward == null ? '—' : `₹${Number(m.proposed_reward).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}</td>
+                        <td className={`px-3 py-2 text-right number-display ${m.difference < 0 ? 'text-rose-700' : m.difference > 0 ? 'text-emerald-700' : 'text-slate-500'}`}>
+                          {m.difference == null ? '—' : `₹${Number(m.difference).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
+                        </td>
+                        <td className="px-3 py-2 text-right number-display">{m.current_recognition} → {m.proposed_recognition}</td>
+                        <td className="px-3 py-2">
+                          <Badge variant="outline" className={`text-xs ${m.status === 'Configured' ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                            {m.status === 'Configured' ? 'Configured' : m.status}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

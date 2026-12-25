@@ -312,12 +312,13 @@ def _combine_six_weeks(buckets: list, lines: dict, review: list):
 
 
 async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
-                     use_snapshot: bool = True) -> dict:
+                     use_snapshot: bool = True, lines_override: Optional[dict] = None) -> dict:
     """Full V2 result for one employee/month. Pure read — never writes.
 
     A finalized month is served from the stored snapshot so later changes to
     salary, attendance, leave validity, research hours or team membership can
-    never alter a signed-off result.
+    never alter a signed-off result. `lines_override` lets the import preview
+    score proposed changes through this same engine without touching the DB.
     """
     if use_snapshot:
         snap = await db.brsf_v2_results.find_one(
@@ -330,7 +331,7 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
     conf = _parse_iso(emp.get("confirmation_date"))
     win_start = max(m_start, conf) if conf else m_start
     original_buckets = _week_buckets(win_start, m_end)
-    lines = await _lines_for(emp, month)
+    lines = lines_override if lines_override is not None else await _lines_for(emp, month)
     buckets, lines, six_week_map = _combine_six_weeks(original_buckets, lines, review)
     W = v2.available_weeks(buckets)
     if v2.w_needs_review(W):
@@ -338,9 +339,19 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
     attendance_line = lines.get("P01") or {}
     attendance_star = v2.ATTENDANCE_STARS if float(attendance_line.get("final_value") or 0) > 0 else 0
 
-    L = _weekly_count(lines.get("P04") or {}, W, v2.LEARNING_WEEK_STARS, "Learning", review)
-    P = _weekly_count(lines.get("P02") or {}, W, v2.PERFORMANCE_WEEK_STARS, "Performance", review)
-    innovation = v2.INNOVATION_STARS if float((lines.get("P03") or {}).get("final_value") or 0) > 0 else 0
+    # An authorized monthly aggregate is a reporting figure: recognition keeps counting
+    # the verified weekly achievements, so the aggregate is ignored for L and P.
+    def _verified_line(code):
+        line = dict(lines.get(code) or {})
+        if line.get("excel_raw_stars") is not None:
+            line.pop("manual_value", None)
+            line.pop("override_value", None)
+        return line
+
+    L = _weekly_count(_verified_line("P04"), W, v2.LEARNING_WEEK_STARS, "Learning", review)
+    P = _weekly_count(_verified_line("P02"), W, v2.PERFORMANCE_WEEK_STARS, "Performance", review)
+    innovation = max(0, min(v2.INNOVATION_STARS,
+                            int(round(float((lines.get("P03") or {}).get("final_value") or 0)))))
     own_line = lines.get(OWNERSHIP_CODE) or {}
     ownership = max(0, min(v2.OWNERSHIP_MAX, int(round(float(own_line.get("final_value") or 0)))))
 
@@ -368,20 +379,19 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
                   "fallback_reason": "No available review week", "review": "data"}
         rec = {"team_contribution": 0, "individual_recognition": 0, "recognition_research_weeks": 0}
     else:
-        # An authorized monthly aggregate (Excel import) is a raw star total, so its
-        # payable contribution uses MIN(cap, FLOOR(raw x 5 / W)). Recognition keeps
-        # using the actual verified weekly achievements.
+        # A monthly Learning / Performance figure entered by an authorized Admin is
+        # already the FINAL EFFECTIVE monthly score — it is never normalized again.
         learning_override = performance_override = None
         l_raw = (lines.get("P04") or {}).get("excel_raw_stars")
         if l_raw is not None:
-            learning_override = v2.payable_from_raw(l_raw, W, v2.LEARNING_PAYABLE_MAX)
-            review.append(f"Learning monthly aggregate of {int(l_raw)} raw star(s) applied from an "
-                          f"authorized Excel import")
+            learning_override = max(0, min(int(l_raw), v2.LEARNING_PAYABLE_MAX))
+            review.append(f"Learning monthly score of {learning_override} applied as an authorized "
+                          f"monthly entry")
         p_raw = (lines.get("P02") or {}).get("excel_raw_stars")
         if p_raw is not None:
-            performance_override = v2.payable_from_raw(p_raw, W, v2.PERFORMANCE_PAYABLE_MAX)
-            review.append(f"Performance monthly aggregate of {int(p_raw)} raw star(s) applied from an "
-                          f"authorized Excel import")
+            performance_override = max(0, min(int(p_raw), v2.PERFORMANCE_PAYABLE_MAX))
+            review.append(f"Performance monthly score of {performance_override} applied as an "
+                          f"authorized monthly entry")
         breakdown = v2.score_breakdown(
             attendance_star=attendance_star, L=L, P=P, W=W, R=R, innovation=innovation,
             ownership=ownership, extra_days=E, deduction_total=ded["total"],

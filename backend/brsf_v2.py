@@ -226,7 +226,7 @@ def recognition(*, attendance_star: int, research_weekly: list, extra_days: int,
     research_weeks = sum(1 for v in research_weekly if int(v or 0) >= 2)
     common = (ATTENDANCE_STARS if int(attendance_star) > 0 else 0)
     common += research_weeks + int(extra_days) + int(L) + int(P)
-    common += 3 if int(innovation) > 0 else 0
+    common += int(innovation)      # V2 Innovation counts one-for-one (0-10)
     common -= abs(int(deduction_total))
     individual = common + max(0, int(R) - 10)
     return {"team_contribution": int(common), "individual_recognition": int(individual),

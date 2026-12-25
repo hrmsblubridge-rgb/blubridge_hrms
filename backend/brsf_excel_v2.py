@@ -21,7 +21,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 import brsf_v2 as v2
 from brsf_validation import as_star_int
 
-TEMPLATE_SCHEMA = "BRSF-V2-2026.10"
+TEMPLATE_SCHEMA = "BRSF-V2-R2"
 META_SHEET = "_BRSF_Metadata"
 FIRST_DATA_ROW = 3
 
@@ -35,11 +35,11 @@ MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July",
 #   aggregate -> monthly raw total distributed across the effective weeks
 V2_COLUMNS = [
     ("E", "P01", "Full Attendance\n(0 or +6)", "fixed", [0, 6]),
-    ("F", "P03", "Innovation\n(0 or +10)", "fixed", [0, 10]),
-    ("G", "P02", "Performance\nMonthly Raw Stars", "aggregate", 3),
-    ("H", "P04", "Learning\nMonthly Raw Stars", "aggregate", 4),
+    ("F", "P03", "Innovation\n(0 to +10)", "range", (0, 10)),
+    ("G", "P02", "Performance\nMonthly Effective Stars (0 to +15)", "aggregate", 3),
+    ("H", "P04", "Learning\nMonthly Effective Stars (0 to +20)", "aggregate", 4),
     ("I", "P06", "Extra Effort\nSunday / Fixed Holiday (0 to +5)", "range", (0, 5)),
-    ("J", "P05", "Research Engagement\nMonthly Raw Stars", "aggregate", 3),
+    ("J", "P05", "Research Engagement\nMonthly Raw Stars (3 per week)", "aggregate", 3),
     ("K", "P07", "Ownership\n(0 to +4)", "fixed", [0, 1, 2, 3, 4]),
     ("L", "N01", "N01 Invalid Leave /\nLate Notification (-1 each)", "step", 1),
     ("M", "N02", "N02 Emergency Leave\nProof Violation (-2 each)", "step", 2),
@@ -56,6 +56,9 @@ CODE_BY_COL = {col: code for col, code, *_ in V2_COLUMNS}
 RULE_BY_CODE = {code: (kind, rule) for _c, code, _h, kind, rule in V2_COLUMNS}
 AGGREGATE_CODES = ("P02", "P04", "P05", "N04")
 PER_WEEK_MAX = {"P02": 3, "P04": 4, "P05": 3, "N04": -1}
+# Learning and Performance monthly entries are already the final effective score, so
+# their limit is the monthly maximum and never the per-week maximum times the weeks.
+FIXED_AGGREGATE_MAX = {"P02": 15, "P04": 20}
 CHILD_AGGREGATE_CODES = ("P05",)            # applied as weekly child overrides
 RAW_AGGREGATE_CODES = ("P02", "P04")        # applied as an auditable monthly aggregate
 OVERRIDE_AGGREGATE_CODES = ("N04",)         # applied as a parent override, evidence-limited
@@ -89,6 +92,14 @@ def fmt_date(iso) -> str:
     return f"{d}-{m}-{y}"
 
 
+def aggregate_bounds(code: str, W: int) -> tuple:
+    """Monthly limit of an aggregate criterion for the given effective weeks."""
+    if code in FIXED_AGGREGATE_MAX:
+        return (0, FIXED_AGGREGATE_MAX[code])
+    per = PER_WEEK_MAX[code]
+    return (min(0, per * int(W)), max(0, per * int(W)))
+
+
 def distribute(total: int, weeks: int) -> list:
     """Equal whole-star split; the remainder goes to the earliest weeks."""
     weeks = int(weeks)
@@ -109,13 +120,14 @@ def _sanitize(text) -> str:
 def exported_values(result: dict, lines: dict) -> dict:
     """The effective editable values exported for one employee (the baseline)."""
     W = int(result.get("W") or 0)
+    bd = result.get("breakdown") or {}
     agg = {}
-    for code, weeks_key in (("P02", "performance_weeks"), ("P04", "learning_weeks")):
+    for code, payable_key in (("P02", "payable_performance"), ("P04", "payable_learning")):
         line = lines.get(code) or {}
         raw = line.get("excel_raw_stars")
         if raw is None:
-            raw = int(result.get(weeks_key) or 0) * PER_WEEK_MAX[code]
-        agg[code] = int(raw)
+            raw = int(bd.get(payable_key) or 0)
+        agg[code] = min(int(raw), FIXED_AGGREGATE_MAX[code])
     ded = {d["code"]: int(d.get("value") or 0) for d in result.get("deductions") or []}
     return {
         "P01": int(result.get("attendance_star") or 0),
@@ -145,9 +157,14 @@ def _policy_sheet(wb: Workbook, month: str, W: int) -> None:
         ("Effective assessment weeks", f"{W} effective week(s) for {month_label(month)}"),
         ("Employee eligibility", "Confirmed, Full-Time, Research Unit employees eligible for the reward month"),
         ("P01 Full Attendance", "All applicable working days present → +6, otherwise 0"),
-        ("P02 Performance", f"+3 per qualifying week; monthly raw maximum {3 * W}; payable maximum 15"),
-        ("P03 Innovation", "Verified innovation → +10 for the month, otherwise 0"),
-        ("P04 Learning", f"+4 per qualifying week; monthly raw maximum {4 * W}; payable maximum 20"),
+        ("P02 Performance", "+3 per qualifying week automatically; the monthly figure entered by an "
+                            "authorized Admin is already the final effective score (0 to 15) and is "
+                            "never normalized again"),
+        ("P03 Innovation", "Verified innovation value 0 to 10 for the month; it counts one-for-one "
+                           "in Individual and Team Recognition"),
+        ("P04 Learning", "+4 per qualifying week automatically; the monthly figure entered by an "
+                         "authorized Admin is already the final effective score (0 to 20) and is "
+                         "never normalized again"),
         ("P05 Research Engagement — weekly tiers",
          "Below 10:00 = 0 · 10:00 to below 10:30 = +1 · 10:30 to below 11:00 = +2 · 11:00 and above = +3"),
         ("P05 Research Engagement — monthly",
@@ -159,7 +176,8 @@ def _policy_sheet(wb: Workbook, month: str, W: int) -> None:
         ("Learning Group maximum", "49 = MIN(49, Innovation + Ownership + Payable Performance + Payable Learning)"),
         ("Maximum positive stars", "70"),
         ("Four-week normalization",
-         "Payable = MIN(cap, ROUNDDOWN(monthly raw × 5 / effective weeks, 0)); applied exactly once"),
+         "Automatic weekly Learning and Performance normalize once as FLOOR(raw total × 5 / weeks); "
+         "research normalizes once as FLOOR(raw × 5 / weeks) before the conversion table"),
         ("Five-week calculation", "Monthly raw totals are used without scaling"),
         ("Six-source-week combination",
          "A partial first and last review week are combined into one effective week → five effective weeks"),
@@ -183,7 +201,8 @@ def _policy_sheet(wb: Workbook, month: str, W: int) -> None:
         ("Emergency / Sick Leave evidence", "Supporting proof is required for the leave sequence"),
         ("No Show verification", "HR-verified only; never created by an Excel upload"),
         ("Unsafe Flag", "N03, N06, N07 and N08 raise one flag per verified finding"),
-        ("Recognition", "Recognition uses actual verified achievements, never normalized or distributed stars"),
+        ("Recognition", "Recognition uses actual verified achievements plus the Innovation value "
+                        "one-for-one; a monthly reporting allocation never counts as an achievement"),
         ("Award eligibility", "Existing recognition award approval workflow is unchanged"),
         ("Salary basis", "Effective-dated eligible gross salary for the reward month; maximum variable pay = 20%"),
         ("Two verified extra days", "Full payout needs 67+ stars AND 2 verified extra-effort dates"),
@@ -278,8 +297,8 @@ def _main_sheet(wb: Workbook, month: str, W: int, rows: list) -> None:
             c.value = int(r["values"].get(code, 0))
             c.alignment = Alignment(horizontal="center")
             c.protection = OPEN
-        ws[f"X{row}"] = f"=MIN(15,ROUNDDOWN(G{row}*5/{W},0))"
-        ws[f"Y{row}"] = f"=MIN(20,ROUNDDOWN(H{row}*5/{W},0))"
+        ws[f"X{row}"] = f"=G{row}"
+        ws[f"Y{row}"] = f"=H{row}"
         ws[f"Z{row}"] = f"=VLOOKUP(MIN(15,ROUNDDOWN(J{row}*5/{W},0)),{conv},2,FALSE)"
         ws[f"U{row}"] = (f"=MIN({v2.ATTENDANCE_GROUP_MAX},E{row}+I{row}+Z{row})"
                          f"+MIN({v2.LEARNING_GROUP_MAX},F{row}+K{row}+X{row}+Y{row})")
@@ -308,13 +327,12 @@ def _main_sheet(wb: Workbook, month: str, W: int, rows: list) -> None:
                                 errorTitle="Invalid star value",
                                 error=f"{code} accepts whole numbers {rule[0]} to {rule[1]}.")
         elif kind == "aggregate":
-            per = PER_WEEK_MAX[code]
-            lo, hi = (min(0, per * W), max(0, per * W))
+            lo, hi = aggregate_bounds(code, W)
             dv = DataValidation(type="whole", operator="between", formula1=str(lo), formula2=str(hi),
                                 allow_blank=True, showErrorMessage=True,
                                 errorTitle="Invalid monthly total",
-                                error=f"{code} monthly raw stars must be a whole number "
-                                      f"between {lo} and {hi} for {W} effective week(s).")
+                                error=f"{code} monthly stars must be a whole number "
+                                      f"between {lo} and {hi}.")
         else:   # step: negative whole multiples
             dv = DataValidation(type="custom",
                                 formula1=f"=AND({col}{FIRST_DATA_ROW}<=0,"
@@ -347,8 +365,8 @@ def _weekly_split_sheet(wb: Workbook, month: str, W: int, rows: list, week_label
     for i in range(3, 4 + W + 3):
         ws.column_dimensions[get_column_letter(i)].width = 17
 
-    criteria = [("P02", "Performance", f"=MIN(15,ROUNDDOWN({{m}}*5/{W},0))", "normalized"),
-                ("P04", "Learning", f"=MIN(20,ROUNDDOWN({{m}}*5/{W},0))", "normalized"),
+    criteria = [("P02", "Performance", "={m}", "effective"),
+                ("P04", "Learning", "={m}", "effective"),
                 ("P05", "Research Engagement", f"=MIN(15,ROUNDDOWN({{m}}*5/{W},0))", "research"),
                 ("N04", "Short Research Duration", None, None)]
     r = 2
@@ -413,7 +431,8 @@ def _checks_sheet(wb: Workbook, rows: list) -> None:
         res = r["result"]
         rec = res.get("recognition") or {}
         em = r["emergency_equivalent"]
-        late = len(res.get("late_dates") or [])
+        late_raw = res.get("late_dates")
+        late = late_raw if isinstance(late_raw, int) else len(late_raw or [])
         ws.append([
             _sanitize(r["employee"].get("full_name")), em,
             -3 if em > 2 else 0, 1 if em > 2 else 0, late, -1 if late > 3 else 0,
@@ -609,13 +628,12 @@ def check_limits(code: str, value: int, W: int) -> None:
             raise HTTPException(status_code=400,
                                 detail=f"{code} must be between {rule[0]} and {rule[1]}.")
     elif kind == "aggregate":
-        per = PER_WEEK_MAX[code]
-        lo, hi = (min(0, per * W), max(0, per * W))
+        lo, hi = aggregate_bounds(code, W)
         if not (lo <= value <= hi):
             raise HTTPException(
                 status_code=400,
-                detail=f"{code} monthly raw stars must be between {lo} and {hi} "
-                       f"for {W} effective week(s).")
+                detail=f"{code} monthly stars must be between {lo} and {hi}"
+                       + (f" for {W} effective week(s)." if code not in FIXED_AGGREGATE_MAX else "."))
     else:
         if value > 0 or value % rule:
             raise HTTPException(status_code=400,

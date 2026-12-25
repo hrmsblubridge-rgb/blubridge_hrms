@@ -45,7 +45,7 @@ chk "1.13 Weekly Performance rejects +2"        "$(week $P02 2)" 400
 chk "1.14 Weekly Performance rejects +4"        "$(week $P02 4)" 400
 chk "1.15 Innovation accepts 0"                 "$(ov $P03 0)" 200
 chk "1.16 Innovation accepts +10"               "$(ov $P03 10)" 200
-chk "1.17 Innovation rejects +5"                "$(ov $P03 5)" 400
+chk "1.17 Innovation accepts +5 (V2 Innovation is 0-10)" "$(ov $P03 5)" 200
 chk "1.18 Innovation rejects +11"               "$(ov $P03 11)" 400
 WK=$(L | $PY -c "import sys,json;d=json.load(sys.stdin);c=[l for l in d['lines'] if l['code']=='P05'][0]['system_children'];print(c[0]['key'] if c else '')")
 chk "1.19 Weekly Research accepts 0"            "$(child $P05 "$WK" 0)" 200

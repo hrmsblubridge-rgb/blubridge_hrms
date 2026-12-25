@@ -3739,3 +3739,64 @@ an Excel entry can never create evidence. Unchanged aggregates keep their origin
   their payout is correctly gated to 10/11 because no verified extra-effort date can exist yet.
 - Stars-only (no-salary) workbook variant is implemented as a flag but unused: the HRMS has a
   single HR admin role that already gates both stars and salary.
+
+---
+
+## 2026-12-25 (Excel R2) — EXPORT FAILURE FIX + REVISED V2 SEMANTICS + MONETARY PREVIEW
+
+### Export Failed — root cause (reproduced against live data, read-only)
+Two independent defects, both in the new V2 export path:
+1. **Crash**: `brsf_excel_v2._checks_sheet()` did `len(result["late_dates"])`, but the V2 engine
+   returns a late-arrival **count** (int) — every V2 export raised
+   `TypeError: object of type 'int' has no len()` after the data was gathered, so the browser
+   received a JSON error inside a blob download and showed "Export Failed".
+   Fix: accept both an int count and a list.
+2. **Timeout**: `v2_rows()` scored employees strictly sequentially and loaded each employee's star
+   lines twice. On the production Atlas cluster that was **215s for December 2026** (28 employees).
+   Fix: score employees in parallel batches of 10 and reuse the already-loaded lines through the
+   new `compute_v2(..., lines_override=...)`. Measured on the live data afterwards:
+   **December 2026 215s → 21.4s, October 2026 40s → 6.0s**, workbook 33–42 KB, V1 unchanged (1s).
+   The frontend now also parses a JSON error returned inside a blob response and restores the button.
+
+### Revised V2 semantics (supersede the earlier samples/tests)
+- **Innovation (F) is 0–10**, every whole value, and counts **one-for-one** in Individual and Team
+  Recognition (the old flat +3 stays in V1 only). `V2_PARENT_ALLOWED` no longer forces 0/10.
+- **Performance (G) 0–15 and Learning (H) 0–20 in every V2 month**; a monthly entry is already the
+  FINAL EFFECTIVE score, so **X=G and Y=H** — never normalized again. Automatic weekly Learning /
+  Performance keep the existing FLOOR(raw × 5 / n) normalization.
+- Research (J) stays raw 0–3n, normalized once, then the approved conversion table.
+- Recognition fixtures verified: October 38 individual / 33 team, February 32 / 30.
+- Template revision **BRSF-V2-R2**; earlier revisions are rejected with the approved message.
+- Updated superseded expectations in `test_brsf_v2_math.py`, `test_final_calendar_money.py`,
+  `test_six_week_ownership.py`, `seed_starv2_feb.py`, `run_final_acceptance.sh`,
+  `run_starv2_phase2_api2.sh`.
+
+### Monetary impact in the import preview
+`monetary_impact()` scores every changed employee twice through the authoritative engine (current
+state vs an in-memory `_proposed_lines()` copy) and returns per-employee stars, rating, verified
+extra days, salary, cap, payout rate, current/proposed reward, signed difference, 70/30 shares,
+recognition impact and status, plus totals over the whole matching set (increases, decreases,
+current, proposed, net, excluded). Missing salary shows **Pending Salary Configuration**, is
+excluded from the comparable totals and never fabricates a zero. The preview still writes nothing.
+Frontend: a new monetary section inside the existing preview modal with a search box and totals.
+
+### Verification (isolated DB `hrms_starv2_test`)
+- `tests/test_excel_v2.py` — **ALL PASS (308 checks)** including the new sections 11–14
+  (Innovation 0–10 and recognition fixtures, four-week allocations 20→5,5,5,5 · 10→3,3,2,2 ·
+  15→4,4,4,3 · 7→2,2,2,1, six-source-week months Jan 2028 / Jul 2028 / Dec 2029, leap February
+  2028, monetary preview incl. pending salary, template revision rejection).
+- Full regression green: acceptance API 96/96, phase2 34/34 + 34/34, **V1 regression 13/13**,
+  V2 policy corrections, six-week/ownership, V2 math, calendar/money, validity/snapshot,
+  salary import, leave engine.
+- Browser: Oct 2026 export downloads `BRSF_Star_Reward_October_2026_V2.xlsx`; the preview modal
+  shows the monetary row 67→55 stars, rating 7→5, cap ₹13,200, rate 7/11, ₹13,200.00 → ₹8,400.00,
+  difference −₹4,800.00, recognition 38→29, net total and a working search; V1 month keeps
+  Export CSV / Import Excel/CSV and `…_September_2026_V1.xlsx`.
+- Generated deliverables (isolated dummy data) in `/app/backend/tests/exports/` and mirrored at
+  `/app/frontend/public/brsf-samples/`: September 2026 V1, October / December 2026 V2,
+  February 2027 V2 (4 weeks), May 2027 V2 (six source weeks → five effective). Round trip verified
+  for the completed months (Sep V1, Oct V2: 0 changes, 0 errors); Dec/Feb/May are refused by the
+  pre-existing "completed month only" import restriction, which is preserved.
+- Live Atlas verified read-only before and after: 175 employees, 2,317 star lines, 0 Excel-V2 audit
+  rows, 0 applied V2 imports. The 3 export-baseline rows in production are from the user's own
+  failed Export clicks (10:15–10:28 today) and hold no employee star data.
