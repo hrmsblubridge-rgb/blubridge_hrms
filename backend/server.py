@@ -20921,6 +20921,7 @@ try:
     import brsf_salary  # noqa: F401   (Star Reward V2 — Employee Gross Salary)
     import brsf_v2_api  # noqa: F401   (Star Reward V2 — Variable Pay)
     import brsf_v2_awards  # noqa: F401 (Star Reward V2 — recognition awards, alerts, No Show)
+    import brsf_employee  # noqa: F401 (Star Reward — employee read-only presentation)
 except Exception as _e:
     print(f"BRSF star module load failed: {_e}")
 
