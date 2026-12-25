@@ -391,9 +391,16 @@ def _weekly_split_sheet(wb: Workbook, month: str, W: int, rows: list, week_label
             ws.cell(row=r, column=1, value=_sanitize(row["employee"].get("full_name")))
             ws.cell(row=r, column=2, value=f"{code} {label}")
             ws.cell(row=r, column=3, value=f"={m}")
+            originals = (row.get("weekly_original") or {}).get(code) or []
+            exported = int(row["values"].get(code, 0) or 0)
             for w in range(1, W + 1):
-                ws.cell(row=r, column=3 + w,
-                        value=f"=SIGN({m})*(INT(ABS({m})/{W})+IF(MOD(ABS({m}),{W})>={w},1,0))")
+                alloc = f"SIGN({m})*(INT(ABS({m})/{W})+IF(MOD(ABS({m}),{W})>={w},1,0))"
+                if len(originals) >= w:
+                    # unchanged or restored monthly value -> the ACTUAL original week
+                    formula = f"=IF({m}={exported},{int(originals[w - 1])},{alloc})"
+                else:
+                    formula = f"={alloc}"
+                ws.cell(row=r, column=3 + w, value=formula)
             first = get_column_letter(4)
             lastc = get_column_letter(3 + W)
             ws.cell(row=r, column=4 + W, value=f"=SUM({first}{r}:{lastc}{r})")
@@ -429,9 +436,9 @@ def _checks_sheet(wb: Workbook, rows: list) -> None:
             "Verified Extra Effort Dates", "Two Extra Days Requirement",
             "Verified Learning Achievement Weeks", "Verified Performance Achievement Weeks",
             "Verified Research Achievement Weeks", "Raw Research Excess",
-            "Individual Recognition (HRMS calculated)",
-            "Team Recognition Points (HRMS calculated)",
-            "Team Average (HRMS calculated)", "Review Status"]
+            "Individual Recognition (projected)",
+            "Team Recognition Points (projected)",
+            "Team Average (projected)", "Review Status"]
     ws.append(head)
     for c in ws[1]:
         c.font = Font(bold=True, size=10)
@@ -456,11 +463,25 @@ def _checks_sheet(wb: Workbook, rows: list) -> None:
             int(res.get("learning_weeks") or 0), int(res.get("performance_weeks") or 0),
             int(rec.get("recognition_research_weeks") or 0),
             max(0, int(res.get("R") or 0) - 10),
-            int(rec.get("individual_recognition") or 0),
-            int(rec.get("team_contribution") or 0),
-            r.get("team_average") if r.get("team_average") is not None else "",
+            None, None, None,
             "; ".join(res.get("review_flags") or []) or "OK",
         ])
+        data_row = FIRST_DATA_ROW + i
+        delta = f"'{META_SHEET}'!W{data_row}"
+        ws.cell(row=i + 2, column=13,
+                value=f"={int(rec.get('individual_recognition') or 0)}+{delta}")
+        ws.cell(row=i + 2, column=14,
+                value=f"={int(rec.get('team_contribution') or 0)}+{delta}")
+        count = int(r.get("team_count") or 0)
+        if count:
+            team_range = (f"'{META_SHEET}'!$X${FIRST_DATA_ROW}:$X${FIRST_DATA_ROW + len(rows) - 1}")
+            delta_range = (f"'{META_SHEET}'!$W${FIRST_DATA_ROW}:$W${FIRST_DATA_ROW + len(rows) - 1}")
+            ws.cell(row=i + 2, column=15,
+                    value=f"=ROUND(({int(r.get('team_total') or 0)}"
+                          f"+SUMIF({team_range},'{META_SHEET}'!$X${data_row},{delta_range}))"
+                          f"/{count},2)")
+        else:
+            ws.cell(row=i + 2, column=15, value="HRMS recalculation required")
     for row in ws.iter_rows(min_row=2):
         for c in row:
             c.border = BORDER
@@ -562,6 +583,17 @@ def _meta_sheet(wb: Workbook, month: str, W: int, rows: list, batch: dict) -> No
             original = int(r["values"].get(code, 0))
             meta[f"{eff_col(col)}{data_row}"] = (
                 f"=IF(ISBLANK({main}!{col}{data_row}),{original},{main}!{col}{data_row})")
+        # projected recognition delta: only Innovation and the deductions can change
+        # recognition from a workbook edit — verified achievements never do
+        orig_inn = int(r["values"].get("P03", 0))
+        orig_ded = sum(int(r["values"].get(c, 0) or 0)
+                       for c in ("N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08", "N09"))
+        meta[f"W{data_row}"] = (f"=({eff_col('F')}{data_row}-{orig_inn})"
+                                f"+(SUM({eff_col('L')}{data_row}:{eff_col('T')}{data_row})"
+                                f"-({orig_ded}))")
+        meta[f"X{data_row}"] = _sanitize(r["employee"].get("team") or "")
+    meta.cell(row=1, column=23, value="Projected recognition change")
+    meta.cell(row=1, column=24, value="Team key")
     start = len(info) + 4
     meta.cell(row=start - 1, column=1, value="Sheet Row")
     meta.cell(row=start - 1, column=2, value="Employee ID")

@@ -502,11 +502,17 @@ async def compute_system_values(employee: dict, month: str) -> dict:
                     else f"Absent on {_ddmmyyyy(absence_breaches[0]['date'])}")
     else:
         p01_note = "All applicable working days attended and no leave taken"
+    # V2: an empty or not-yet-worked required-day list can never prove full attendance
+    required_days = [d for d in details.values()
+                     if (d.get("status") or "") not in NON_REQUIRED_CODES]
+    no_evidence = (not details) or (_v2 and not required_days)
     out["P01"] = {
         # V2 awards +6 for full attendance; V1 keeps its +2
-        "value": 0 if (breaches or not details) else (6 if _v2 else 2),
+        "value": 0 if (breaches or no_evidence) else (6 if _v2 else 2),
         "children": breaches,
-        "note": p01_note,
+        "note": (p01_note if not (_v2 and not required_days and not breaches)
+                 else "No completed required working day in this month yet — automatic full "
+                      "attendance cannot be established."),
     }
 
     # ---- P05 / N04 weekly research averages (minute based)

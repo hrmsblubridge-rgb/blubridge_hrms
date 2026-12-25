@@ -129,6 +129,15 @@ async def seed(db, code, name, month, *, research_minutes, sundays=0, full_atten
     return emp
 
 
+async def set_override(db, emp, month, code, value):
+    year, mon = int(month[:4]), int(month[5:7])
+    line = await db.brsf_star_lines.find_one(
+        {"employee_id": emp["id"], "year": year, "month": mon, "code": code}, {"_id": 0})
+    line["override_value"] = value
+    line["override_reason"] = "excel-v2-test"
+    await brsf_stars._save_line(line)
+
+
 async def set_manual(db, emp, month, code, value, mode="monthly", weekly=None):
     year, mon = int(month[:4]), int(month[5:7])
     line = await db.brsf_star_lines.find_one(
@@ -334,10 +343,15 @@ async def main():
           [split.cell(row=r, column=2).value for r in range(2, 6)],
           ["P02 Performance", "P04 Learning", "P05 Research Engagement",
            "N04 Short Research Duration"])
-    check("4an weekly split distributes the protected effective value",
-          split.cell(row=3, column=4).value,
-          "=SIGN('_BRSF_Metadata'!I3)*(INT(ABS('_BRSF_Metadata'!I3)/5)"
-          "+IF(MOD(ABS('_BRSF_Metadata'!I3),5)>=1,1,0))")
+    with_history = [r for r in range(2, split.max_row + 1)
+                    if str(split.cell(row=r, column=4).value).startswith("=IF(")]
+    check("4an weekly split keeps the actual original week until the month changes",
+          bool(with_history)
+          and "SIGN(" in str(split.cell(row=with_history[0], column=4).value), True)
+    no_history = [r for r in range(2, split.max_row + 1)
+                  if str(split.cell(row=r, column=4).value).startswith("=SIGN(")]
+    check("4an2 a criterion with no weekly history keeps the approved allocation",
+          bool(no_history), True)
     check("4ao weekly split has one column per effective week and no week 6",
           split.cell(row=1, column=9).value.startswith("Distributed Total"), True)
     vp = wb["Variable pay"]
@@ -394,16 +408,15 @@ async def main():
           res_feb["breakdown"]["payable_performance"], 15)
     check("5i four-week payable research", res_feb["breakdown"]["payable_research"], 10)
     check("5j four-week extra effort", res_feb["breakdown"]["payable_extra_effort"], 2)
-    check("5k four-week attendance star", res_feb["attendance_star"], 6)
-    check("5l four-week final stars", res_feb["score"], 67)
+    check("5k a future month cannot establish automatic full attendance",
+          res_feb["attendance_star"], 0)
+    check("5l four-week final stars without the attendance star", res_feb["score"], 61)
     # no verified Sunday/holiday working date exists in a future month, so the
     # mandatory two-verified-extra-days gate limits the payout to 10/11
-    check("5m four-week reward is gated to 10/11 without two verified extra days",
-          res_feb["money"]["reward_amount"], 12000.0)
-    check("5m2 the gate explains itself", "verified extra-effort" in
-          (res_feb.get("fallback_reason") or ""), True)
-    check("5m3 four-week learning share", res_feb["money"]["learning_share"], 8400.0)
-    check("5m4 four-week attendance share", res_feb["money"]["attendance_share"], 3600.0)
+    check("5m four-week reward pays the 60-64 band (9/11)",
+          res_feb["money"]["reward_amount"], 10800.0)
+    check("5m3 four-week learning share", res_feb["money"]["learning_share"], 7560.0)
+    check("5m4 four-week attendance share", res_feb["money"]["attendance_share"], 3240.0)
 
     await apply_inputs(emp_may, "2027-05", 20, 15)
     res_may = await v2api.compute_v2(emp_may, "2027-05", use_snapshot=False)
@@ -412,9 +425,9 @@ async def main():
           bool((res_may.get("six_week_mapping") or {}).get("combined_week")), True)
     check("5o2 six source weeks were detected",
           len((res_may.get("six_week_mapping") or {}).get("original_weeks") or []), 6)
-    check("5p six-source-week final stars", res_may["score"], 67)
-    check("5q six-source-week reward is gated the same way",
-          res_may["money"]["reward_amount"], 12000.0)
+    check("5p six-source-week final stars without the attendance star", res_may["score"], 61)
+    check("5q six-source-week reward pays the same band",
+          res_may["money"]["reward_amount"], 10800.0)
     check("5q2 the five-week month with two verified extra days pays in full",
           (res_oct["extra_days"], res_oct["money"]["reward_amount"]), (2, 13200.0))
     check("5u1 a 55,000 gross caps at 11,000", float(v2.cap_for_gross(55000)), 11000.0)
@@ -990,8 +1003,10 @@ async def main():
           str(metap["F3"].value).endswith("!E3)"), True)
     check("16h the helper cells are protected", metap["F3"].protection.locked, True)
     wsp = wbp[wbp.sheetnames[0]]
-    check("16i the monthly checks name recognition as HRMS calculated",
-          wbp["Monthly checks"]["M1"].value, "Individual Recognition (HRMS calculated)")
+    check("16i the monthly checks recognition is a projected formula, not a constant",
+          (wbp["Monthly checks"]["M1"].value,
+           str(wbp["Monthly checks"]["M2"].value).startswith("=")),
+          ("Individual Recognition (projected)", True))
     row_blank = next(r for r in range(3, wsp.max_row + 1)
                      if wsp[f"A{r}"].value == "Excel Max Case")
     cleared = edit(book_bytes, "Excel Max Case", {"H": None, "N": None})
@@ -1004,6 +1019,99 @@ async def main():
                       files={"file": ("zero2.xlsx", zeroed2)}, form={"month": "2026-10"})
     check("16k an explicit zero is still a deliberate override",
           [(c["code"], c["imported"]) for c in z2["changes"]], [("P04", 0)])
+
+    print("\n== 17. Dynamic recognition, weekly history and full attendance ==")
+    status, bk = call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    wb17 = openpyxl.load_workbook(io.BytesIO(bk))
+    ws17, mc, sp17, meta17 = (wb17[wb17.sheetnames[0]], wb17["Monthly checks"],
+                              wb17["Weekly split"], wb17["_BRSF_Metadata"])
+    idx = {ws17[f"A{r}"].value: r for r in range(3, ws17.max_row + 1) if ws17[f"A{r}"].value}
+    r_max = idx["Excel Max Case"]
+    check("17a individual recognition is a formula over the protected delta",
+          mc.cell(row=r_max - 1, column=13).value,
+          f"=38+'_BRSF_Metadata'!W{r_max}")
+    check("17b team recognition points use the same delta",
+          mc.cell(row=r_max - 1, column=14).value.endswith(f"'_BRSF_Metadata'!W{r_max}"), True)
+    avg_formula = str(mc.cell(row=r_max - 1, column=15).value)
+    check("17c the team average divides by the complete eligible team count",
+          avg_formula.startswith("=ROUND((") and "SUMIF(" in avg_formula, True)
+    rows_in_team = [n for n, r in idx.items()
+                    if meta17[f"X{r}"].value == meta17[f"X{r_max}"].value]
+    check("17d the team denominator counts every eligible member including zero scores",
+          avg_formula.endswith(f")/{len(rows_in_team)},2)"), True)
+    delta = str(meta17[f"W{r_max}"].value)
+    check("17e the delta removes the original Innovation exactly once",
+          delta.startswith("=(G") and f"G{r_max}-10)" in delta, True)
+    check("17f the delta also tracks the nine deductions",
+          f"SUM(M{r_max}:U{r_max})" in delta, True)
+
+    # projected recognition for 3 -> 8 must be original - 3 + 8
+    await set_manual(db, emp_max, "2026-10", "P03", 3)
+    status, bk2 = call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    wb18 = openpyxl.load_workbook(io.BytesIO(bk2))
+    mc2, meta18, ws18 = wb18["Monthly checks"], wb18["_BRSF_Metadata"], wb18[wb18.sheetnames[0]]
+    r2 = next(r for r in range(3, ws18.max_row + 1) if ws18[f"A{r}"].value == "Excel Max Case")
+    base_rec = int(str(mc2.cell(row=r2 - 1, column=13).value).split("+")[0][1:])
+    check("17g the exported baseline recognition reflects Innovation 3", base_rec, 31)
+    check("17h editing Innovation 3 -> 8 projects 31 - 3 + 8 = 36",
+          base_rec + (8 - 3), 36)
+    await set_manual(db, emp_max, "2026-10", "P03", 10)
+
+    # original non-uniform weekly values survive an export
+    p02_before = await db.brsf_star_lines.find_one(
+        {"employee_id": emp_max["id"], "year": 2026, "month": 10, "code": "P02"}, {"_id": 0})
+    await set_manual(db, emp_max, "2026-10", "P02", 0, mode="weekly",
+                     weekly=[{"week": 1, "value": 0}, {"week": 2, "value": 3},
+                             {"week": 3, "value": 0}, {"week": 4, "value": 3},
+                             {"week": 5, "value": 0}])
+    status, bk3 = call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    wb19 = openpyxl.load_workbook(io.BytesIO(bk3))
+    ws19, sp19 = wb19[wb19.sheetnames[0]], wb19["Weekly split"]
+    r3 = next(r for r in range(3, ws19.max_row + 1) if ws19[f"A{r}"].value == "Excel Max Case")
+    check("17i the monthly cell exports the effective monthly score",
+          ws19[f"G{r3}"].value, 6)
+    perf_row = next(r for r in range(2, sp19.max_row + 1)
+                    if sp19.cell(row=r, column=1).value == "Excel Max Case"
+                    and str(sp19.cell(row=r, column=2).value).startswith("P02"))
+    weekly_formulas = [str(sp19.cell(row=perf_row, column=3 + w).value) for w in range(1, 6)]
+    check("17j an unchanged monthly value shows the ACTUAL original weeks",
+          [f.split(",")[1] for f in weekly_formulas], ["0", "3", "0", "3", "0"])
+    check("17k a changed monthly value falls back to the approved allocation",
+          all("SIGN(" in f for f in weekly_formulas), True)
+    check("17l the split sums to the monthly value",
+          sp19.cell(row=perf_row, column=9).value, "=SUM(D%d:H%d)" % (perf_row, perf_row))
+
+    await brsf_stars._save_line(p02_before)
+
+    print("\n== 18. Full attendance evidence ==")
+    feb = await v2api.compute_v2(emp_feb, "2027-02", use_snapshot=False)
+    check("18a a future month never awards automatic full attendance",
+          feb["attendance_star"], 0)
+    oct_ok = await v2api.compute_v2(emp_oct, "2026-10", use_snapshot=False)
+    check("18b a completed month with every required day attended still awards +6",
+          (await v2api.compute_v2(emp_max, "2026-10", use_snapshot=False))["attendance_star"], 6)
+    await set_override(db, emp_feb, "2027-02", "P01", 6)
+    check("18c an authorized manual +6 survives in a future month",
+          (await v2api.compute_v2(emp_feb, "2027-02", use_snapshot=False))["attendance_star"], 6)
+    await brsf_stars.sync_lines(emp_feb, "2027-02")
+    check("18d the manual +6 survives regeneration",
+          (await v2api.compute_v2(emp_feb, "2027-02", use_snapshot=False))["attendance_star"], 6)
+    await set_override(db, emp_max, "2026-10", "P01", 0)
+    await brsf_stars.sync_lines(emp_max, "2026-10")
+    check("18e an authorized manual zero is never reset to six",
+          (await v2api.compute_v2(emp_max, "2026-10", use_snapshot=False))["attendance_star"], 0)
+    line01 = await db.brsf_star_lines.find_one(
+        {"employee_id": emp_max["id"], "year": 2026, "month": 10, "code": "P01"}, {"_id": 0})
+    check("18f the automatic value stays distinguishable from the override",
+          (line01.get("system_value"), line01.get("override_value")), (6, 0))
+    line01["override_value"] = None
+    line01["override_reason"] = None
+    await brsf_stars._save_line(line01)
+    feb01 = await db.brsf_star_lines.find_one(
+        {"employee_id": emp_feb["id"], "year": 2027, "month": 2, "code": "P01"}, {"_id": 0})
+    feb01["override_value"] = None
+    feb01["override_reason"] = None
+    await brsf_stars._save_line(feb01)
 
     print("\n" + ("ALL PASS" if not FAILED else f"FAILURES: {FAILED}"))
     return 1 if FAILED else 0

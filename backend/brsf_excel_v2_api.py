@@ -61,6 +61,7 @@ async def v2_rows(month: str, search: str = "", team: str = "") -> dict:
             "employee": e, "result": result, "lines": lines,
             "values": xl2.exported_values(result, lines),
             "emergency_equivalent": _emergency_equivalent(lines),
+            "weekly_original": _weekly_original(lines, result),
             "eligible_days": (last_day - first_day).days + 1,
             "days_in_month": days_in_month,
         })
@@ -68,7 +69,10 @@ async def v2_rows(month: str, search: str = "", team: str = "") -> dict:
             int((result.get("recognition") or {}).get("team_contribution") or 0))
     averages = {t: v2.team_average(vals) for t, vals in contributions.items()}
     for r in computed:
-        r["team_average"] = averages.get(r["employee"].get("team") or "")
+        emp_team = r["employee"].get("team") or ""
+        r["team_average"] = averages.get(emp_team)
+        r["team_total"] = sum(contributions.get(emp_team) or [])
+        r["team_count"] = len(contributions.get(emp_team) or [])
 
     rows = computed
     needle = (search or "").strip().lower()
@@ -115,6 +119,21 @@ async def create_export_batch(month: str, W: int, rows: list, user: dict,
     await db.brsf_export_batches.insert_one(dict(batch))
     batch.pop("_id", None)
     return batch
+
+
+def _weekly_original(lines: dict, result: dict) -> dict:
+    """Actual original weekly values per weekly criterion (never an allocation)."""
+    out = {}
+    for code in xl2.AGGREGATE_CODES:
+        line = lines.get(code) or {}
+        weekly = line.get("weekly") or []
+        if weekly:
+            out[code] = [int(w.get("value") or 0) for w in weekly]
+            continue
+        children = line.get("system_children") or []
+        if children and all("week" in c for c in children):
+            out[code] = [int(c.get("final", c.get("value")) or 0) for c in children]
+    return out
 
 
 def _distribution_for(code: str, value: int, W: int) -> list:
