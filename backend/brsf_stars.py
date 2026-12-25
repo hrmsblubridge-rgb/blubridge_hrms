@@ -1061,6 +1061,9 @@ async def brsf_manual_entry(line_id: str, payload: dict = Body(...),
     else:
         line["weekly"] = validate_weekly_entries(line, payload.get("weekly") or [])
     line["entry_mode"] = mode
+    # a direct Admin entry supersedes an earlier Excel monthly aggregate
+    line["excel_raw_stars"] = None
+    line["excel_distribution"] = None
     # marks an explicit Admin entry (including an intentional zero) so it stays
     # distinguishable from a value initialized by automatic generation
     line["manual_entered_by"] = current_user.get("full_name") or current_user.get("username")

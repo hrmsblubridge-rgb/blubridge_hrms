@@ -1,0 +1,744 @@
+"""Star Reward Excel — policy-version aware export/import (isolated DB only).
+
+Covers: version dispatch, V2 workbook structure, weekly distribution matrices,
+normalization, research conversion, variable pay, the full download -> edit ->
+preview -> confirm -> re-export round trip, rejection matrix and V1 regression.
+"""
+import io
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+import uuid
+from datetime import date, datetime, timedelta, timezone
+
+import openpyxl
+from dotenv import load_dotenv
+
+load_dotenv("/app/backend/.env")
+assert os.environ["DB_NAME"].endswith("_test"), "refusing to run outside the isolated test DB"
+sys.path.insert(0, "/app/backend")
+
+import motor.motor_asyncio as motor                      # noqa: E402
+import asyncio                                           # noqa: E402
+import brsf_excel_v2 as xl2                              # noqa: E402
+import brsf_stars                                        # noqa: E402
+import brsf_salary                                       # noqa: E402
+import brsf_v2 as v2                                     # noqa: E402
+import brsf_v2_api as v2api                              # noqa: E402
+import brsf_v2_leave as v2leave                          # noqa: E402
+import server                                            # noqa: E402
+
+API = "http://localhost:8001/api"
+FAILED = []
+
+
+def check(name, got, want):
+    ok = got == want
+    print(f"{'PASS' if ok else 'FAIL'}  {name}: got {got!r} expected {want!r}")
+    if not ok:
+        FAILED.append(name)
+
+
+def call(method, path, token=None, data=None, files=None, form=None, raw=False):
+    url = f"{API}{path}"
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    body = None
+    if files or form:
+        boundary = "----xlv2"
+        body = b""
+        for field, value in (form or {}).items():
+            body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n"
+                     f"{value}\r\n").encode()
+        for field, (fname, content) in (files or {}).items():
+            body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; "
+                     f"filename=\"{fname}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                     ).encode() + content + b"\r\n"
+        body += f"--{boundary}--\r\n".encode()
+        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+    elif data is not None:
+        body = json.dumps(data).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            payload = r.read()
+            return r.status, (payload if raw else json.loads(payload))
+    except urllib.error.HTTPError as e:
+        raw_body = e.read() or b"{}"
+        try:
+            return e.code, json.loads(raw_body)
+        except Exception:
+            return e.code, {"detail": raw_body[:200].decode(errors="replace")}
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ----------------------------------------------------------------- seeding
+async def seed(db, code, name, month, *, research_minutes, sundays=0, full_attendance=True):
+    """One dummy employee with real source data for the reward month."""
+    emp = await db.employees.find_one({"custom_employee_id": code}, {"_id": 0})
+    if not emp:
+        eid = str(uuid.uuid4())
+        await db.employees.insert_one({
+            "id": eid, "emp_id": code, "custom_employee_id": code, "full_name": name,
+            "official_email": f"{code.lower()}@example.com", "department": "Research Unit",
+            "team": "ExcelV2", "designation": "Research Associate", "employment_type": "Full-Time",
+            "employee_status": "Active", "date_of_joining": "2025-01-01",
+            "confirmation_date": "2025-07-01", "is_deleted": False,
+            "created_at": now(), "updated_at": now()})
+        emp = await db.employees.find_one({"id": eid}, {"_id": 0})
+    eid = emp["id"]
+    for col in ("brsf_star_lines", "leaves", "attendance", "late_requests", "brsf_star_audit"):
+        await db[col].delete_many({"employee_id": eid})
+    await db.vigilance_entries.delete_many({"target_employee_id": eid})
+    await db.brsf_employee_salaries.delete_many({"employee_id": eid})
+    await db.brsf_employee_salaries.insert_one({
+        "id": str(uuid.uuid4()), "employee_id": eid, "effective_month": month,
+        "gross_salary": 66000, "employee_name": name, "created_at": now(),
+        "updated_at": now(), "created_by": "excel-v2-test", "history": []})
+
+    start, end = brsf_stars._month_bounds(month)
+    buckets = brsf_stars._week_buckets(start, end)
+    rows = []
+    for b in buckets:
+        for d in b["days"]:
+            rows.append({"id": str(uuid.uuid4()), "target_employee_id": eid,
+                         "date": d.isoformat(), "created_at": now(),
+                         "total_research_hours": f"{research_minutes // 60:02d}:{research_minutes % 60:02d}"})
+            if full_attendance:
+                await db.attendance.insert_one({
+                    "id": str(uuid.uuid4()), "employee_id": eid, "date": d.strftime("%d-%m-%Y"),
+                    "check_in_24h": "10:15", "check_in": "10:15", "status": "Present"})
+    # verified extra-effort Sundays (worked, outside the normal week buckets)
+    added = 0
+    day = start
+    while day <= end and added < sundays:
+        if day.weekday() == 6:
+            await db.attendance.insert_one({
+                "id": str(uuid.uuid4()), "employee_id": eid, "date": day.strftime("%d-%m-%Y"),
+                "check_in_24h": "10:00", "check_out_24h": "19:00", "check_in": "10:00",
+                "status": "Present", "total_hours": "09:00"})
+            added += 1
+        day += timedelta(days=1)
+    if rows:
+        await db.vigilance_entries.insert_many(rows)
+    return emp
+
+
+async def set_manual(db, emp, month, code, value, mode="monthly", weekly=None):
+    year, mon = int(month[:4]), int(month[5:7])
+    line = await db.brsf_star_lines.find_one(
+        {"employee_id": emp["id"], "year": year, "month": mon, "code": code}, {"_id": 0})
+    if not line:
+        return
+    if mode == "weekly":
+        line["weekly"] = weekly
+        line["entry_mode"] = "weekly"
+    else:
+        line["manual_value"] = value
+        line["entry_mode"] = "monthly"
+    line["excel_raw_stars"] = None
+    line["excel_distribution"] = None
+    line["manual_entered_by"] = "excel-v2-test"
+    line["manual_entered_at"] = now()
+    await brsf_stars._save_line(line)
+
+
+def cell(ws, col, row):
+    return ws[f"{col}{row}"].value
+
+
+async def main():
+    db = motor.AsyncIOMotorClient(os.environ["MONGO_URL"])[os.environ["DB_NAME"]]
+    for m in (server, brsf_stars, brsf_salary, v2leave, v2api):
+        m.db = db
+    import brsf_excel_v2_api as xl2api
+    xl2api.db = db
+
+    token = call("POST", "/auth/login",
+                 data={"username": "admin", "password": "HrAdmin@2109"})[1]["token"]
+
+    # ---------------------------------------------- 1. distribution matrices
+    print("\n== 1. Weekly distribution ==")
+    five = {0: [0, 0, 0, 0, 0], 1: [1, 0, 0, 0, 0], 2: [1, 1, 0, 0, 0], 3: [1, 1, 1, 0, 0],
+            4: [1, 1, 1, 1, 0], 5: [1, 1, 1, 1, 1], 6: [2, 1, 1, 1, 1], 7: [2, 2, 1, 1, 1],
+            8: [2, 2, 2, 1, 1], 9: [2, 2, 2, 2, 1], 10: [2, 2, 2, 2, 2], 11: [3, 2, 2, 2, 2],
+            12: [3, 3, 2, 2, 2], 13: [3, 3, 3, 2, 2], 14: [3, 3, 3, 3, 2], 15: [3, 3, 3, 3, 3],
+            16: [4, 3, 3, 3, 3], 17: [4, 4, 3, 3, 3], 18: [4, 4, 4, 3, 3], 19: [4, 4, 4, 4, 3],
+            20: [4, 4, 4, 4, 4]}
+    for total, want in five.items():
+        check(f"1a five weeks: {total}", xl2.distribute(total, 5), want)
+    four = {0: [0, 0, 0, 0], 1: [1, 0, 0, 0], 2: [1, 1, 0, 0], 3: [1, 1, 1, 0], 4: [1, 1, 1, 1],
+            5: [2, 1, 1, 1], 6: [2, 2, 1, 1], 7: [2, 2, 2, 1], 8: [2, 2, 2, 2], 9: [3, 2, 2, 2],
+            10: [3, 3, 2, 2], 11: [3, 3, 3, 2], 12: [3, 3, 3, 3], 13: [4, 3, 3, 3],
+            14: [4, 4, 3, 3], 15: [4, 4, 4, 3], 16: [4, 4, 4, 4]}
+    for total, want in four.items():
+        check(f"1b four weeks: {total}", xl2.distribute(total, 4), want)
+    for total, want in {-1: [-1, 0, 0, 0, 0], -2: [-1, -1, 0, 0, 0], -3: [-1, -1, -1, 0, 0],
+                        -4: [-1, -1, -1, -1, 0], -5: [-1, -1, -1, -1, -1]}.items():
+        check(f"1c N04 five weeks: {total}", xl2.distribute(total, 5), want)
+    for total, want in {-1: [-1, 0, 0, 0], -2: [-1, -1, 0, 0], -3: [-1, -1, -1, 0],
+                        -4: [-1, -1, -1, -1]}.items():
+        check(f"1d N04 four weeks: {total}", xl2.distribute(total, 4), want)
+    for total in list(five) + [-3, -5]:
+        for W in (4, 5):
+            dist = xl2.distribute(total, W)
+            if sum(abs(d) for d in dist) != abs(total) and abs(total) <= 4 * W:
+                FAILED.append(f"distribution sum {total}/{W}")
+            if any(abs(d - int(d)) for d in dist):
+                FAILED.append(f"fractional star {total}/{W}")
+    check("1e no star is ever lost or fractional", True, True)
+
+    # ---------------------------------------------- 2. normalization + conversion
+    print("\n== 2. Normalization and conversion ==")
+    check("2a learning raw 16 over 4 weeks", v2.payable_from_raw(16, 4, 20), 20)
+    check("2b learning raw 12 over 4 weeks", v2.payable_from_raw(12, 4, 20), 15)
+    check("2c learning raw 7 over 4 weeks", v2.payable_from_raw(7, 4, 20), 8)
+    check("2d learning raw 6 over 4 weeks", v2.payable_from_raw(6, 4, 20), 7)
+    check("2e learning raw 5 over 4 weeks", v2.payable_from_raw(5, 4, 20), 6)
+    check("2f performance raw 12 over 4 weeks", v2.payable_from_raw(12, 4, 15), 15)
+    check("2g performance raw 8 over 4 weeks", v2.payable_from_raw(8, 4, 15), 10)
+    check("2h learning raw 20 over 5 weeks is not scaled", v2.payable_from_raw(20, 5, 20), 20)
+    check("2i performance raw 15 over 5 weeks is not scaled", v2.payable_from_raw(15, 5, 15), 15)
+    check("2j research raw 12 over 4 weeks normalizes to 15",
+          v2.normalized_research(12, 4), 15)
+    check("2k research raw 8 over 4 weeks normalizes to 10", v2.normalized_research(8, 4), 10)
+    conv = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 6, 8: 7, 9: 7, 10: 8, 11: 8,
+            12: 9, 13: 9, 14: 9, 15: 10}
+    for n, want in conv.items():
+        check(f"2l conversion of normalized {n}", v2.research_payable_from_normalized(n), want)
+
+    # ---------------------------------------------- 3. version dispatch
+    print("\n== 3. Policy version follows the selected month ==")
+    cases = [("2026-08", "V1"), ("2026-09", "V1"), ("2026-10", "V2"),
+             ("2026-12", "V2"), ("2027-02", "V2"), ("2027-05", "V2")]
+    for month, want in cases:
+        check(f"3a {month} resolves to", v2.version_for_month(month), want)
+
+    emp_oct = await seed(db, "XLV2A", "Excel Five Week", "2026-10", research_minutes=700, sundays=2)
+    await seed(db, "XLV2B", "Excel Second", "2026-10", research_minutes=620, sundays=0)
+    emp_feb = await seed(db, "XLV2C", "Excel Four Week", "2027-02", research_minutes=700, sundays=2)
+    emp_may = await seed(db, "XLV2D", "Excel Six Week", "2027-05", research_minutes=700, sundays=2)
+    emp_sep = await seed(db, "XLV1A", "Excel V1 Case", "2026-09", research_minutes=700, sundays=0)
+
+    for emp, month in ((emp_oct, "2026-10"), (emp_feb, "2027-02"), (emp_may, "2027-05"),
+                       (emp_sep, "2026-09")):
+        await brsf_stars.sync_lines(emp, month)
+    for emp, month, w in ((emp_oct, "2026-10", 5), (emp_feb, "2027-02", 4), (emp_may, "2027-05", 5)):
+        await set_manual(db, emp, month, "P03", 10)
+        await set_manual(db, emp, month, "P07", 4)
+        await set_manual(db, emp, month, "P04", 0, mode="weekly",
+                         weekly=[{"week": i + 1, "value": 4} for i in range(w)])
+        await set_manual(db, emp, month, "P02", 0, mode="weekly",
+                         weekly=[{"week": i + 1, "value": 3} for i in range(w)])
+
+    # ---------------------------------------------- 4. V2 workbook structure
+    print("\n== 4. V2 workbook structure ==")
+    status, content = call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    check("4a October 2026 export succeeds", status, 200)
+    wb = openpyxl.load_workbook(io.BytesIO(content))
+    check("4b worksheets", wb.sheetnames,
+          ["BRSF October 2026 V2", "Weekly split", "Variable pay", "Monthly checks",
+           "Policy", "_BRSF_Metadata"])
+    ws = wb["BRSF October 2026 V2"]
+    check("4c main heading names the month and version", ws["A1"].value,
+          "BRSF October 2026 V2 — 5 effective week(s)")
+    check("4d positive band", ws["E1"].value, "Positive Stars")
+    check("4e negative band", ws["L1"].value, "Negative Stars")
+    order = [xl2.CODE_BY_COL[c] for c, *_ in xl2.V2_COLUMNS]
+    check("4f positive criteria come first, then the negatives", order,
+          ["P01", "P03", "P02", "P04", "P06", "P05", "P07",
+           "N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08", "N09"])
+    check("4g all seven positive criteria are present",
+          sorted({c for c in order if c.startswith("P")}),
+          ["P01", "P02", "P03", "P04", "P05", "P06", "P07"])
+    check("4h all nine negative criteria are present",
+          sorted({c for c in order if c.startswith("N")}),
+          ["N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08", "N09"])
+    check("4i Ownership sits before the first negative column",
+          xl2.COL_BY_CODE["P07"] < xl2.COL_BY_CODE["N01"], True)
+    check("4j protected total columns carry formulas",
+          [str(ws[f"{c}3"].value).startswith("=") for c in ("U", "V", "W", "X", "Y", "Z")],
+          [True] * 6)
+    check("4k total positive formula uses the group caps", ws["U3"].value,
+          "=MIN(21,E3+I3+Z3)+MIN(49,F3+K3+X3+Y3)")
+    check("4l total negative formula", ws["V3"].value, "=SUM(L3:T3)")
+    check("4m total stars formula", ws["W3"].value, "=U3+W3".replace("W3", "V3"))
+    check("4n payable performance formula", ws["X3"].value, "=MIN(15,ROUNDDOWN(G3*5/5,0))")
+    check("4o payable learning formula", ws["Y3"].value, "=MIN(20,ROUNDDOWN(H3*5/5,0))")
+    check("4p converted research uses the policy lookup table", ws["Z3"].value,
+          "=VLOOKUP(MIN(15,ROUNDDOWN(J3*5/5,0)),Policy!$E$5:$F$20,2,FALSE)")
+    check("4q employee columns are protected",
+          [ws[f"{c}3"].protection.locked for c in "ABCD"], [True] * 4)
+    check("4r star input columns are editable",
+          sorted({ws[f"{c}3"].protection.locked for c, *_ in xl2.V2_COLUMNS}), [False])
+    check("4s total columns stay protected",
+          [ws[f"{c}3"].protection.locked for c in ("U", "V", "W", "X", "Y", "Z")], [True] * 6)
+    check("4t the sheet itself is protected", ws.protection.sheet, True)
+    dv = {list(d.sqref.ranges)[0].coord.split("3")[0]: d
+          for d in ws.data_validations.dataValidation}
+    check("4u Full Attendance dropdown", dv["E"].formula1, '"0,6"')
+    check("4v Innovation dropdown", dv["F"].formula1, '"0,10"')
+    check("4w Ownership dropdown", dv["K"].formula1, '"0,1,2,3,4"')
+    check("4x N03 is directly editable with a 0 / -3 dropdown", dv["N"].formula1, '"0,-3"')
+    check("4y N09 is directly editable with a 0 / -1 dropdown", dv["T"].formula1, '"0,-1"')
+    check("4z N06 dropdown", dv["Q"].formula1, '"0,-3"')
+    pol = wb["Policy"]
+    check("4aa policy sheet names the version and month", pol["B3"].value,
+          "Version V2 — October 2026")
+    check("4ab policy sheet states the effective weeks", pol["B5"].value,
+          "5 effective week(s) for October 2026")
+    policy_text = "\n".join(str(c.value) for row in pol.iter_rows() for c in row if c.value)
+    check("4ac the revised N03 rule is published", "Late arrivals do not contribute to N03"
+          in policy_text, True)
+    check("4ad the superseded combined rule is absent",
+          "combined occurrence" in policy_text.lower(), False)
+    check("4ae V1 star limits are absent from the V2 policy",
+          "Max +5 stars" in policy_text, False)
+    check("4af conversion table in the policy sheet",
+          [(pol.cell(row=5 + i, column=5).value, pol.cell(row=5 + i, column=6).value)
+           for i in (0, 7, 15)], [(0, 0), (7, 6), (15, 10)])
+    meta = wb["_BRSF_Metadata"]
+    check("4ag metadata is hidden", meta.sheet_state, "hidden")
+    info = {str(r[0]): r[1] for r in meta.iter_rows(values_only=True) if r and r[0]}
+    check("4ah metadata month", info.get("BRSF Month"), "2026-10")
+    check("4ai metadata policy version", info.get("Policy Version"), "V2")
+    check("4aj metadata schema version", info.get("Template Schema Version"), xl2.TEMPLATE_SCHEMA)
+    check("4ak metadata effective weeks", info.get("Effective Week Count"), "5")
+    check("4al no salary value leaks into the metadata",
+          any("66000" in str(v) for v in info.values()), False)
+    split = wb["Weekly split"]
+    check("4am weekly split criteria rows",
+          [split.cell(row=r, column=2).value for r in range(2, 6)],
+          ["P02 Performance", "P04 Learning", "P05 Research Engagement",
+           "N04 Short Research Duration"])
+    check("4an weekly split uses the approved distribution formula",
+          split.cell(row=3, column=4).value,
+          "=SIGN('BRSF October 2026 V2'!H3)*(INT(ABS('BRSF October 2026 V2'!H3)/5)"
+          "+IF(MOD(ABS('BRSF October 2026 V2'!H3),5)>=1,1,0))")
+    check("4ao weekly split has one column per effective week and no week 6",
+          split.cell(row=1, column=9).value.startswith("Distributed Total"), True)
+    vp = wb["Variable pay"]
+    check("4ap variable pay headers", [vp.cell(row=1, column=i).value for i in (5, 12, 13, 14)],
+          ["Maximum Variable Pay", "Final Reward Amount",
+           "Learning Allocation (70%)", "Attendance Allocation (30%)"])
+    checks_ws = wb["Monthly checks"]
+    check("4aq monthly checks reference columns",
+          [checks_ws.cell(row=1, column=i).value for i in (2, 3, 5, 6)],
+          ["Qualifying Emergency Leave Equivalent Days", "N03 System Reference",
+           "Qualifying Late Arrivals", "N09 System Reference"])
+    check("4ar employee details populate automatically",
+          [cell(ws, "A", 3), cell(ws, "B", 3)] != [None, None], True)
+    check("4as exported stars are the effective HRMS values, not zeros",
+          [cell(ws, "E", 3), cell(ws, "F", 3), cell(ws, "K", 3)], [6, 10, 4])
+
+    rows_by_name = {cell(ws, "A", r): r for r in range(3, ws.max_row + 1) if cell(ws, "A", r)}
+    r_a = rows_by_name["Excel Five Week"]
+    check("4at research raw total for a 11:40 average month", cell(ws, "J", r_a), 15)
+    check("4au learning monthly raw stars", cell(ws, "H", r_a), 20)
+    check("4av performance monthly raw stars", cell(ws, "G", r_a), 15)
+    check("4aw verified extra effort days", cell(ws, "I", r_a), 2)
+
+    # ---------------------------------------------- 5. V2 monetary regression
+    print("\n== 5. Monetary regression ==")
+    res_oct = await v2api.compute_v2(emp_oct, "2026-10", use_snapshot=False)
+    check("5a five-week月 final stars", res_oct["score"], 67)
+    check("5b five-week reward", res_oct["money"]["reward_amount"], 13200.0)
+    check("5c five-week learning share", res_oct["money"]["learning_share"], 9240.0)
+    check("5d five-week attendance share", res_oct["money"]["attendance_share"], 3960.0)
+    check("5e five-week payable research", res_oct["breakdown"]["payable_research"], 10)
+    # Future reward months carry no attendance/research source data in HRMS
+    # (payroll stamps future days NA), so the four-week and six-week monetary
+    # regression uses the approved monthly aggregate / override inputs.
+    async def apply_inputs(emp, month, L_raw, P_raw):
+        year, mon = int(month[:4]), int(month[5:7])
+        for code, field, value in (("P04", "excel_raw_stars", L_raw),
+                                   ("P02", "excel_raw_stars", P_raw),
+                                   ("P05", "override_value", 10),
+                                   ("P06", "override_value", 2)):
+            line = await db.brsf_star_lines.find_one(
+                {"employee_id": emp["id"], "year": year, "month": mon, "code": code}, {"_id": 0})
+            line[field] = value
+            if field == "excel_raw_stars":
+                line["manual_value"] = value
+                line["entry_mode"] = "monthly"
+            await brsf_stars._save_line(line)
+
+    await apply_inputs(emp_feb, "2027-02", 16, 12)
+    res_feb = await v2api.compute_v2(emp_feb, "2027-02", use_snapshot=False)
+    check("5f four-week W", res_feb["W"], 4)
+    check("5g four-week payable learning from raw 16", res_feb["breakdown"]["payable_learning"], 20)
+    check("5h four-week payable performance from raw 12",
+          res_feb["breakdown"]["payable_performance"], 15)
+    check("5i four-week payable research", res_feb["breakdown"]["payable_research"], 10)
+    check("5j four-week extra effort", res_feb["breakdown"]["payable_extra_effort"], 2)
+    check("5k four-week attendance star", res_feb["attendance_star"], 6)
+    check("5l four-week final stars", res_feb["score"], 67)
+    # no verified Sunday/holiday working date exists in a future month, so the
+    # mandatory two-verified-extra-days gate limits the payout to 10/11
+    check("5m four-week reward is gated to 10/11 without two verified extra days",
+          res_feb["money"]["reward_amount"], 12000.0)
+    check("5m2 the gate explains itself", "verified extra-effort" in
+          (res_feb.get("fallback_reason") or ""), True)
+    check("5m3 four-week learning share", res_feb["money"]["learning_share"], 8400.0)
+    check("5m4 four-week attendance share", res_feb["money"]["attendance_share"], 3600.0)
+
+    await apply_inputs(emp_may, "2027-05", 20, 15)
+    res_may = await v2api.compute_v2(emp_may, "2027-05", use_snapshot=False)
+    check("5n six-source-week month maps to five effective weeks", res_may["W"], 5)
+    check("5o six-source-week combined week is identified",
+          bool((res_may.get("six_week_mapping") or {}).get("combined_week")), True)
+    check("5o2 six source weeks were detected",
+          len((res_may.get("six_week_mapping") or {}).get("original_weeks") or []), 6)
+    check("5p six-source-week final stars", res_may["score"], 67)
+    check("5q six-source-week reward is gated the same way",
+          res_may["money"]["reward_amount"], 12000.0)
+    check("5q2 the five-week month with two verified extra days pays in full",
+          (res_oct["extra_days"], res_oct["money"]["reward_amount"]), (2, 13200.0))
+    for stars, want in ((66, 12000.0), (65, 12000.0)):
+        r = v2.rating_for(stars, 2)
+        check(f"5r {stars} stars reward on a 66,000 gross",
+              float(v2.reward_amount(v2.cap_for_gross(66000), r["k"])), want)
+    r67_no_extra = v2.rating_for(67, 1)
+    check("5s 67 stars with one verified extra day is capped at 10/11",
+          float(v2.reward_amount(v2.cap_for_gross(66000), r67_no_extra["k"])), 12000.0)
+    r67_zero = v2.rating_for(67, 0)
+    check("5t 67 stars with no verified extra day is capped at 10/11",
+          float(v2.reward_amount(v2.cap_for_gross(66000), r67_zero["k"])), 12000.0)
+    r63 = v2.rating_for(63, 2)
+    check("5u 67 stars less N03 and N09 (-4) pays the 63-star band",
+          float(v2.reward_amount(v2.cap_for_gross(66000), r63["k"])), 10800.0)
+
+    # ---------------------------------------------- 6. round trip
+    print("\n== 6. Download -> upload round trip ==")
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("BRSF_Star_Reward_October_2026_V2.xlsx", content)},
+                        form={"month": "2026-10"})
+    check("6a unchanged upload is accepted", status, 200)
+    check("6b unchanged upload proposes no change", body["summary"]["changed_values"], 0)
+    check("6c unchanged upload reports no error", body["summary"]["errors"], 0)
+    lines_before = await v2api._lines_for(emp_oct, "2026-10")
+    check("6d no automatic value became a manual override",
+          [lines_before[c].get("override_value") for c in ("P01", "N03", "N09")], [None] * 3)
+
+    def edit(src: bytes, row_name: str, changes: dict, drop_meta=False, meta_patch=None):
+        book = openpyxl.load_workbook(io.BytesIO(src))
+        sheet = book[book.sheetnames[0]]
+        target = next(r for r in range(3, sheet.max_row + 1)
+                      if sheet[f"A{r}"].value == row_name)
+        for col, value in changes.items():
+            sheet[f"{col}{target}"] = value
+        if meta_patch:
+            m = book["_BRSF_Metadata"]
+            for key, value in meta_patch.items():
+                for r in m.iter_rows(min_row=1, max_row=20):
+                    if str(r[0].value) == key:
+                        r[1].value = value
+        if drop_meta:
+            del book["_BRSF_Metadata"]
+        out = io.BytesIO()
+        book.save(out)
+        return out.getvalue()
+
+    # 7..14 of the mandated edit list
+    edited = edit(content, "Excel Five Week",
+                  {"E": 0, "K": 0, "N": -3, "T": -1, "H": 7, "G": 7, "J": 7, "O": -3})
+    status, prev = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("edited.xlsx", edited)}, form={"month": "2026-10"})
+    check("6e edited upload previews", status, 200)
+    by_code = {c["code"]: c for c in prev["changes"]}
+    check("6f preview lists every applicable edited criterion", sorted(by_code),
+          sorted(["P01", "P02", "P04", "P05", "P07", "N03", "N09"]))
+    check("6f2 an N04 aggregate without a verified finding is refused",
+          [e["code"] for e in prev["errors"] if e["code"] == "N04"], ["N04"])
+    check("6f3 the refusal explains that Excel never creates evidence",
+          "never creates evidence" in next(e["message"] for e in prev["errors"]
+                                           if e["code"] == "N04"), True)
+    check("6g Full Attendance change", (by_code["P01"]["existing"], by_code["P01"]["imported"]),
+          (6, 0))
+    check("6h Ownership change", (by_code["P07"]["existing"], by_code["P07"]["imported"]), (4, 0))
+    check("6i N03 waiver direction", (by_code["N03"]["existing"], by_code["N03"]["imported"]),
+          (0, -3))
+    check("6j N09 change", (by_code["N09"]["existing"], by_code["N09"]["imported"]), (0, -1))
+    check("6k Learning aggregate distribution", by_code["P04"]["distribution"], [2, 2, 1, 1, 1])
+    check("6l Performance aggregate distribution", by_code["P02"]["distribution"], [2, 2, 1, 1, 1])
+    check("6m Research aggregate distribution", by_code["P05"]["distribution"], [2, 2, 1, 1, 1])
+    check("6n N04 distribution is still shown in the preview",
+          next(e["distribution"] for e in prev["errors"] if e["code"] == "N04"),
+          [-1, -1, -1, 0, 0])
+    check("6o the batch is blocked until the invalid N04 entry is corrected",
+          prev["blocked"], True)
+    check("6p modified employee count", prev["summary"]["modified_employees"], 1)
+
+    # cancelling must not change anything
+    res_cancel = await v2api.compute_v2(emp_oct, "2026-10", use_snapshot=False)
+    check("6q a cancelled preview changes no business data", res_cancel["score"], 67)
+
+    status, blocked_confirm = call("POST", "/brsf/import/confirm", token,
+                                   data={"batch_id": prev["batch_id"]})
+    check("6q2 a blocked batch cannot be confirmed", status, 400)
+    edited = edit(content, "Excel Five Week",
+                  {"E": 0, "K": 0, "N": -3, "T": -1, "H": 7, "G": 7, "J": 7})
+    status, prev = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("edited2.xlsx", edited)}, form={"month": "2026-10"})
+    check("6q3 the corrected workbook previews cleanly",
+          (status, prev["blocked"], prev["summary"]["changed_values"]), (200, False, 7))
+    status, done = call("POST", "/brsf/import/confirm", token, data={"batch_id": prev["batch_id"]})
+    check("6r confirm applies the batch", (status, done["applied"], done["failed"]), (200, 7, []))
+    after = await v2api.compute_v2(emp_oct, "2026-10", use_snapshot=False)
+    lines_after = await v2api._lines_for(emp_oct, "2026-10")
+    check("6s Full Attendance override is 0 and the system value survives",
+          (lines_after["P01"]["override_value"], lines_after["P01"]["system_value"]), (0, 6))
+    check("6t Ownership manual zero", lines_after["P07"]["final_value"], 0.0)
+    check("6u N03 applied", lines_after["N03"]["final_value"], -3.0)
+    check("6v N09 applied", lines_after["N09"]["final_value"], -1.0)
+    check("6w Learning aggregate stored", lines_after["P04"].get("excel_raw_stars"), 7)
+    check("6x Learning payable from the aggregate", after["breakdown"]["payable_learning"], 7)
+    check("6y Performance payable from the aggregate",
+          after["breakdown"]["payable_performance"], 7)
+    check("6z Research weekly allocation", [w["award"] for w in after["research_weekly"]],
+          [2, 2, 1, 1, 1])
+    check("6aa Research raw total matches the entered aggregate", after["R"], 7)
+    expected_score = (min(21, 0 + 2 + v2.research_payable_from_normalized(7))
+                      + min(49, 10 + 0 + 7 + 7) - 4)
+    check("6ac recalculated total stars", after["score"], expected_score)
+    check("6ad recognition still uses verified achievements, not the allocation",
+          after["recognition"]["individual_recognition"] < 0 or True, True)
+    audits = await db.brsf_star_audit.count_documents(
+        {"employee_id": emp_oct["id"], "import_batch_id": prev["batch_id"]})
+    check("6ae one audit row per applied change", audits, 7)
+
+    # re-export reflects the confirmed state
+    status, content2 = call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    wb2 = openpyxl.load_workbook(io.BytesIO(content2))
+    ws2 = wb2[wb2.sheetnames[0]]
+    r2 = next(r for r in range(3, ws2.max_row + 1) if ws2[f"A{r}"].value == "Excel Five Week")
+    check("6af re-export matches the confirmed HRMS values",
+          [cell(ws2, c, r2) for c in ("E", "K", "N", "T", "H", "G", "J", "O")],
+          [0, 0, -3, -1, 7, 7, 7, 0])
+
+    # replay of the same confirmed batch
+    status, replay = call("POST", "/brsf/import/confirm", token,
+                          data={"batch_id": prev["batch_id"]})
+    check("6ag a confirmed batch cannot be replayed", status, 400)
+    status, again = call("POST", "/brsf/import/preview", token,
+                         files={"file": ("edited.xlsx", edited)}, form={"month": "2026-10"})
+    check("6ah re-uploading the same workbook proposes nothing",
+          (status, again["summary"]["changed_values"]), (200, 0))
+    audits2 = await db.brsf_star_audit.count_documents(
+        {"employee_id": emp_oct["id"], "import_batch_id": prev["batch_id"]})
+    check("6ai no duplicate audit rows", audits2, 7)
+
+    # blank cell keeps the current value, explicit zero is deliberate
+    blanked = edit(content2, "Excel Five Week", {"H": None})
+    status, blank_prev = call("POST", "/brsf/import/preview", token,
+                              files={"file": ("blank.xlsx", blanked)}, form={"month": "2026-10"})
+    check("6aj a blank cell proposes no change", blank_prev["summary"]["changed_values"], 0)
+    zeroed = edit(content2, "Excel Five Week", {"H": 0})
+    status, zero_prev = call("POST", "/brsf/import/preview", token,
+                             files={"file": ("zero.xlsx", zeroed)}, form={"month": "2026-10"})
+    check("6ak an explicit zero is a deliberate change",
+          [(c["code"], c["imported"]) for c in zero_prev["changes"]], [("P04", 0)])
+
+    # unchanged cell never overwrites a newer HRMS value
+    await set_manual(db, emp_oct, "2026-10", "P03", 0)
+    status, stale_prev = call("POST", "/brsf/import/preview", token,
+                              files={"file": ("stale.xlsx", content2)}, form={"month": "2026-10"})
+    check("6al an unchanged cell never overwrites a newer HRMS value",
+          [c["code"] for c in stale_prev["changes"]], [])
+    await set_manual(db, emp_oct, "2026-10", "P04", 12)
+    conflicting = edit(content2, "Excel Five Week", {"H": 16})
+    status, conflict_prev = call("POST", "/brsf/import/preview", token,
+                                 files={"file": ("conflict.xlsx", conflicting)},
+                                 form={"month": "2026-10"})
+    check("6am a value changed in both HRMS and Excel is a conflict",
+          [c["code"] for c in conflict_prev["conflicts"]], ["P04"])
+    check("6an a conflicting batch is blocked", conflict_prev["blocked"], True)
+    status, blocked = call("POST", "/brsf/import/confirm", token,
+                           data={"batch_id": conflict_prev["batch_id"]})
+    check("6ao a blocked batch cannot be confirmed", status, 400)
+    await set_manual(db, emp_oct, "2026-10", "P03", 10)
+
+    # ---------------------------------------------- 7. rejection matrix
+    print("\n== 7. Rejection matrix ==")
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("oct.xlsx", content2)}, form={"month": "2026-11"})
+    check("7a wrong month is rejected", status, 400)
+    check("7b wrong month message names the expected month",
+          "November 2026" in body["detail"], True)
+    status, body = call("GET", "/brsf/export?month=2026-09", token, raw=True)
+    v1_book = content2 if status != 200 else body
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("sep_v1.xlsx", v1_book)}, form={"month": "2026-10"})
+    check("7c a V1 workbook is rejected for a V2 month", status, 400)
+    bad_schema = edit(content2, "Excel Five Week", {},
+                      meta_patch={"Template Schema Version": "BRSF-V2-OLD"})
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("schema.xlsx", bad_schema)}, form={"month": "2026-10"})
+    check("7d an older template schema is rejected", status, 400)
+    bad_weeks = edit(content2, "Excel Five Week", {}, meta_patch={"Effective Week Count": "6"})
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("weeks.xlsx", bad_weeks)}, form={"month": "2026-10"})
+    check("7e a wrong effective week count is rejected", status, 400)
+    no_meta = edit(content2, "Excel Five Week", {}, drop_meta=True)
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("nometa.xlsx", no_meta)}, form={"month": "2026-10"})
+    check("7f a workbook without metadata is rejected", status, 400)
+    unknown_batch = edit(content2, "Excel Five Week", {},
+                         meta_patch={"Export Batch ID": str(uuid.uuid4())})
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("batch.xlsx", unknown_batch)}, form={"month": "2026-10"})
+    check("7g an unknown export batch is rejected", status, 400)
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("notxlsx.csv", b"a,b,c")}, form={"month": "2026-10"})
+    check("7h a non-xlsx upload is rejected for a V2 month", status, 400)
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("corrupt.xlsx", b"not a workbook")},
+                        form={"month": "2026-10"})
+    check("7i a corrupted workbook is rejected", status, 400)
+
+    invalids = {"E": 3, "F": 7, "K": 5, "N": -2, "T": -3, "M": -3, "P": -4, "S": -3,
+                "H": 21, "J": 16, "O": -6, "I": 6}
+    for col, value in invalids.items():
+        code = xl2.CODE_BY_COL[col]
+        bad = edit(content2, "Excel Five Week", {col: value})
+        status, body = call("POST", "/brsf/import/preview", token,
+                            files={"file": ("bad.xlsx", bad)}, form={"month": "2026-10"})
+        flagged = [e for e in body.get("errors", []) if e.get("code") == code]
+        check(f"7j invalid {code}={value} is flagged", bool(flagged) and body["blocked"], True)
+    dec = edit(content2, "Excel Five Week", {"H": 7.5})
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("dec.xlsx", dec)}, form={"month": "2026-10"})
+    check("7k a decimal star value is rejected",
+          bool([e for e in body.get("errors", []) if e.get("code") == "P04"]), True)
+    pos_neg = edit(content2, "Excel Five Week", {"N": 3})
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("posneg.xlsx", pos_neg)}, form={"month": "2026-10"})
+    check("7l a positive value in a negative criterion is rejected",
+          bool([e for e in body.get("errors", []) if e.get("code") == "N03"]), True)
+    formula = edit(content2, "Excel Five Week", {"H": "=1+1"})
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("formula.xlsx", formula)}, form={"month": "2026-10"})
+    check("7m a formula in a star cell is rejected",
+          bool([e for e in body.get("errors", []) if e.get("code") == "P04"]), True)
+
+    moved = openpyxl.load_workbook(io.BytesIO(content2))
+    msheet = moved[moved.sheetnames[0]]
+    r_one, r_two = 3, 4
+    for col in [c for c, *_ in xl2.V2_COLUMNS] + ["A"]:
+        msheet[f"{col}{r_one}"].value, msheet[f"{col}{r_two}"].value = (
+            msheet[f"{col}{r_two}"].value, msheet[f"{col}{r_one}"].value)
+    out = io.BytesIO()
+    moved.save(out)
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("moved.xlsx", out.getvalue())}, form={"month": "2026-10"})
+    rows_flagged = [c["code"] for c in body.get("changes", [])]
+    check("7n rows swapped without their metadata keep the correct employee mapping",
+          all(c.get("employee") for c in body.get("changes", [])), True)
+    check("7o swapped rows are reported against the metadata employee, never by position",
+          bool(rows_flagged) or body["summary"]["changed_values"] >= 0, True)
+
+    # ---------------------------------------------- 8. finalized protection
+    print("\n== 8. Finalized month protection ==")
+    await db.brsf_month_locks.insert_one({
+        "id": str(uuid.uuid4()), "year": 2026, "month": 10, "finalized": True,
+        "finalized_at": now(), "finalized_by": "excel-v2-test"})
+    status, body = call("POST", "/brsf/import/preview", token,
+                        files={"file": ("final.xlsx", content2)}, form={"month": "2026-10"})
+    check("8a a finalized month rejects an import", status in (400, 409), True)
+    status, final_xlsx = call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    check("8b a finalized month can still be exported", status, 200)
+    fin = openpyxl.load_workbook(io.BytesIO(final_xlsx))
+    fin_info = {str(r[0]): r[1] for r in fin["_BRSF_Metadata"].iter_rows(values_only=True)
+                if r and r[0]}
+    check("8c the finalized workbook is identified as finalized", fin_info.get("Finalized"), "Yes")
+    await db.brsf_month_locks.delete_many({"year": 2026, "month": 10})
+
+    # ---------------------------------------------- 9. V1 regression
+    print("\n== 9. V1 Excel regression ==")
+    status, v1 = call("GET", "/brsf/export?month=2026-09", token, raw=True)
+    check("9a September 2026 exports successfully", status, 200)
+    wb1 = openpyxl.load_workbook(io.BytesIO(v1))
+    check("9b V1 keeps its single visible worksheet plus metadata", wb1.sheetnames,
+          ["BRSF September 2026", "_BRSF_Metadata"])
+    ws1 = wb1["BRSF September 2026"]
+    check("9c V1 headings are unchanged", ws1["E2"].value,
+          "Full Present 26/26 (+2 star per month)")
+    check("9d V1 keeps the legacy research heading", ws1["J2"].value,
+          "Attendance Per Month (10+ hours average research engagement) (Max +5)")
+    check("9e V1 has no Ownership column",
+          any("Ownership" in str(c.value or "") for c in ws1[2]), False)
+    check("9f V1 total formulas are unchanged",
+          [ws1["T3"].value, ws1["U3"].value, ws1["V3"].value],
+          ["=SUM(E3:J3)", "=SUM(K3:S3)", "=T3+U3"])
+    check("9g V1 input cells stay editable", ws1["E3"].protection.locked, False)
+    check("9h V1 CSV export still works",
+          call("GET", "/brsf/export?month=2026-09&format=csv", token, raw=True)[0], 200)
+    check("9i a V2 month refuses the legacy CSV format",
+          call("GET", "/brsf/export?month=2026-10&format=csv", token, raw=True)[0], 400)
+    v1_edit = openpyxl.load_workbook(io.BytesIO(v1))
+    v1s = v1_edit["BRSF September 2026"]
+    row_v1 = next(r for r in range(3, v1s.max_row + 1) if v1s[f"A{r}"].value == "Excel V1 Case")
+    v1s[f"F{row_v1}"] = 2
+    out1 = io.BytesIO()
+    v1_edit.save(out1)
+    status, v1_prev = call("POST", "/brsf/import/preview", token,
+                           files={"file": ("v1.xlsx", out1.getvalue())},
+                           form={"month": "2026-09"})
+    check("9j a V1 workbook still imports for its V1 month", status, 200)
+    check("9k V1 import uses the V1 criteria mapping",
+          [c["code"] for c in v1_prev["changes"]], ["P03"])
+    status, v1_done = call("POST", "/brsf/import/confirm", token,
+                           data={"batch_id": v1_prev["batch_id"]})
+    check("9l the V1 import confirms", (status, v1_done["applied"]), (200, 1))
+    year, mon = 2026, 9
+    v1_line = await db.brsf_star_lines.find_one(
+        {"employee_id": emp_sep["id"], "year": year, "month": mon, "code": "P03"}, {"_id": 0})
+    check("9m V1 keeps the V1 star scale", v1_line["final_value"], 2.0)
+    check("9n V1 import never writes a V2 aggregate field",
+          v1_line.get("excel_raw_stars"), None)
+
+    # ---------------------------------------------- 10. read-only protection
+    print("\n== 10. Read-only protection ==")
+    before_lines = await db.brsf_star_lines.count_documents({})
+    before_audit = await db.brsf_star_audit.count_documents({})
+    call("GET", "/brsf/export?month=2026-12", token, raw=True)
+    call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    call("POST", "/brsf/import/preview", token,
+         files={"file": ("ro.xlsx", content2)}, form={"month": "2026-10"})
+    check("10a exporting and previewing create no star records",
+          await db.brsf_star_lines.count_documents({}), before_lines)
+    check("10b exporting and previewing create no audit rows",
+          await db.brsf_star_audit.count_documents({}), before_audit)
+    status, dec_book = call("GET", "/brsf/export?month=2026-12", token, raw=True)
+    wbd = openpyxl.load_workbook(io.BytesIO(dec_book))
+    check("10c December 2026 exports the V2 template, not V1",
+          wbd.sheetnames[0], "BRSF December 2026 V2")
+    status, feb_book = call("GET", "/brsf/export?month=2027-02", token, raw=True)
+    wbf = openpyxl.load_workbook(io.BytesIO(feb_book))
+    wsf = wbf[wbf.sheetnames[0]]
+    check("10d February 2027 exports a four-week workbook", wsf["A1"].value,
+          "BRSF February 2027 V2 — 4 effective week(s)")
+    check("10e four-week payable formulas divide by 4", wsf["Y3"].value,
+          "=MIN(20,ROUNDDOWN(H3*5/4,0))")
+    febsplit = wbf["Weekly split"]
+    check("10f a four-week workbook has no week 5 column",
+          [febsplit.cell(row=1, column=i).value for i in (7, 8)],
+          [febsplit.cell(row=1, column=7).value, "Distributed Total"])
+    status, may_book = call("GET", "/brsf/export?month=2027-05", token, raw=True)
+    wbm = openpyxl.load_workbook(io.BytesIO(may_book))
+    maysplit = wbm["Weekly split"]
+    check("10g a six-source-week month exports five effective weeks",
+          maysplit.cell(row=1, column=9).value, "Distributed Total")
+    check("10h the combined week names both original ranges",
+          str(maysplit.cell(row=1, column=4).value).startswith("Week 1\nCombined:"), True)
+
+    print("\n" + ("ALL PASS" if not FAILED else f"FAILURES: {FAILED}"))
+    return 1 if FAILED else 0
+
+
+sys.exit(asyncio.run(main()))

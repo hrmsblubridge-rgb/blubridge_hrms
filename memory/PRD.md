@@ -3670,3 +3670,72 @@ today is **superseded**. Late arrivals are scored exclusively by N09.
   leave exemption. Combined deduction from the two criteria = **-1** (was -4).
 - Dummy screenshot employees removed from the isolated DB; no production deploy, no live
   data change (live Atlas `hrms_blubridge` verified intact: 175 employees, 2317 star lines).
+
+---
+
+## 2026-12-25 (Excel) — POLICY-VERSION AWARE STAR REWARD EXCEL EXPORT / IMPORT (COMPLETED, VERIFIED)
+
+### Root cause of the V1-only behaviour
+`brsf_excel.py` held one hard-coded `SHEET_COLUMNS` map (V1 headings, V1 caps, no P07) used by both
+export and import, so every month — including V2 months — produced and validated the V1 workbook.
+
+### What was added
+- `backend/brsf_excel_v2.py` — V2 template config (columns E–T, kinds/limits, dropdowns), workbook
+  builder (6 worksheets), reader, whole-star parsing, limit checks, `distribute()`.
+- `backend/brsf_excel_v2_api.py` — export baseline batch, preview (validation + change detection +
+  conflict/stale handling) and confirm (applies through the existing manual / override /
+  child-override layers with full audit).
+- `backend/brsf_excel.py` — the three existing endpoints now dispatch on
+  `brsf_v2.is_v2(selected month)`; V1 path untouched apart from the `_V1` filename suffix.
+- `backend/brsf_v2.py` — `payable_from_raw()` + optional learning/performance payable overrides.
+- `backend/brsf_v2_api.py` — honours an authorized monthly aggregate (`excel_raw_stars`).
+- `backend/brsf_stars.py` — a direct manual entry clears a previous Excel aggregate.
+- `frontend/src/components/brsf/BrsfExportImport.jsx` — same two buttons; server filename,
+  CSV button only for V1 months, preview shows policy version, effective weeks, modified /
+  conflict counters, the proposed weekly allocation and blocks confirm on errors/conflicts.
+- DB: two additive collections — `brsf_export_batches` (trusted baseline) and the existing
+  `brsf_import_batches` (now also V2). No schema change to star lines beyond the additive
+  `excel_raw_stars` / `excel_distribution` / `excel_batch_id` fields.
+
+### V2 workbook
+Sheets: `BRSF <Month> <Year> V2`, `Weekly split`, `Variable pay`, `Monthly checks`, `Policy`,
+`_BRSF_Metadata` (hidden). Columns A–D employee info (protected), E–T editable
+(P01, P03, P02, P04, P06, P05, P07 then N01–N09), U–Z protected formulas
+(`MIN(21,…)+MIN(49,…)`, `SUM(L:T)`, `U+V`, `MIN(15,ROUNDDOWN(G*5/W,0))`,
+`MIN(20,ROUNDDOWN(H*5/W,0))`, `VLOOKUP(normalized research, Policy!$E$5:$F$20)`).
+Dropdowns: P01 0/6, P03 0/10, P07 0–4, N03 0/-3, N06 0/-3, N09 0/-1; aggregates bounded by
+per-week max × effective weeks; per-incident criteria validated as negative whole multiples.
+N03 and N09 are directly editable; the system references stay on `Monthly checks`.
+
+### Monthly aggregate handling
+Admin enters the monthly total only. Weeks receive FLOOR(total/W) with the remainder from week 1
+(`SIGN*(INT(ABS/W)+IF(MOD(ABS,W)>=i,1,0))` in the workbook). P05 applies as weekly child
+overrides, P02/P04 as an auditable monthly aggregate (payable = MIN(cap, FLOOR(raw×5/W))),
+N04 only as a parent override limited to weeks with a verified short-research finding —
+an Excel entry can never create evidence. Unchanged aggregates keep their original weekly records.
+
+### Verification (isolated DB `hrms_starv2_test`; live Atlas restored afterwards)
+- `backend/tests/test_excel_v2.py` — **252/252 PASS** (distribution matrices 0–20 / 0–16 and the
+  negative N04 matrices, normalization, the full 0–15 conversion table, version dispatch,
+  workbook structure / protection / dropdowns / metadata, monetary regression, the complete
+  download → edit → preview → cancel → confirm → re-export → re-upload round trip, replay and
+  conflict handling, the rejection matrix, finalized-month protection, V1 regression and
+  read-only protection).
+- Non-regression all green: acceptance API 96/96, phase2 34/34 + 34/34, V2 policy corrections,
+  six-week/ownership, calendar/money, validity/snapshot, salary import, leave engine,
+  V2 math, **V1 regression 13/13**.
+- Browser: V2 month downloads `BRSF_Star_Reward_October_2026_V2.xlsx`, no CSV button, preview
+  modal shows "Star Reward Policy V2 · 5 effective week(s)" with allocation `2 · 2 · 1 · 1 · 1`,
+  confirm applied (P04 +7 Manual, P07 +4 Manual, N09 override) and Variable Pay followed;
+  V1 month still shows Export CSV / Import Excel/CSV and downloads `…_September_2026_V1.xlsx`.
+- Generated sample exports (isolated dummy data) are served from
+  `/app/frontend/public/brsf-samples/` for review: September 2026 V1, October 2026 V2,
+  December 2026 V2, February 2027 V2 (4 weeks) and May 2027 V2 (six source weeks → five
+  effective, combined week naming both original ranges).
+
+### Known limitations
+- A future reward month has no attendance/research source data (payroll stamps future days NA),
+  so the February 2027 / May 2027 monetary checks used the approved aggregate/override inputs;
+  their payout is correctly gated to 10/11 because no verified extra-effort date can exist yet.
+- Stars-only (no-salary) workbook variant is implemented as a flag but unused: the HRMS has a
+  single HR admin role that already gates both stars and salary.

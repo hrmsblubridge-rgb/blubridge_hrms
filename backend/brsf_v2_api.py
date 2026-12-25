@@ -368,10 +368,26 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
                   "fallback_reason": "No available review week", "review": "data"}
         rec = {"team_contribution": 0, "individual_recognition": 0, "recognition_research_weeks": 0}
     else:
+        # An authorized monthly aggregate (Excel import) is a raw star total, so its
+        # payable contribution uses MIN(cap, FLOOR(raw x 5 / W)). Recognition keeps
+        # using the actual verified weekly achievements.
+        learning_override = performance_override = None
+        l_raw = (lines.get("P04") or {}).get("excel_raw_stars")
+        if l_raw is not None:
+            learning_override = v2.payable_from_raw(l_raw, W, v2.LEARNING_PAYABLE_MAX)
+            review.append(f"Learning monthly aggregate of {int(l_raw)} raw star(s) applied from an "
+                          f"authorized Excel import")
+        p_raw = (lines.get("P02") or {}).get("excel_raw_stars")
+        if p_raw is not None:
+            performance_override = v2.payable_from_raw(p_raw, W, v2.PERFORMANCE_PAYABLE_MAX)
+            review.append(f"Performance monthly aggregate of {int(p_raw)} raw star(s) applied from an "
+                          f"authorized Excel import")
         breakdown = v2.score_breakdown(
             attendance_star=attendance_star, L=L, P=P, W=W, R=R, innovation=innovation,
             ownership=ownership, extra_days=E, deduction_total=ded["total"],
-            research_payable_override=research_override, extra_payable_override=extra_override)
+            research_payable_override=research_override, extra_payable_override=extra_override,
+            learning_payable_override=learning_override,
+            performance_payable_override=performance_override)
         rating = v2.rating_for(breakdown["score"], E)
         rec = v2.recognition(attendance_star=attendance_star,
                              research_weekly=[w["award"] for w in research_weekly],

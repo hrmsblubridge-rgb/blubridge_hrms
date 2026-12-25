@@ -99,6 +99,15 @@ def payable_research(R: int, W: int) -> int:
     return research_payable_from_normalized(normalized_research(R, W))
 
 
+def payable_from_raw(raw: int, W: int, maximum: int) -> int:
+    """Monthly raw stars → payable stars: MIN(max, FLOOR(raw × 5 / W)).
+
+    Used for an authorized monthly aggregate (Excel) where the raw total is not
+    a whole number of per-week achievements.
+    """
+    return min(_floor_div(5 * int(raw), int(W)), int(maximum))
+
+
 # --------------------------------------------------------------- rating
 # (minimum score, rating, level, payout numerator k over 11)
 RATING_TABLE = [
@@ -180,15 +189,19 @@ def prorate_gross(gross, eligible_days: int, days_in_month: int) -> Decimal:
 def score_breakdown(*, attendance_star: int, L: int, P: int, W: int, R: int,
                     innovation: int, ownership: int, extra_days: int,
                     deduction_total: int, research_payable_override: Optional[int] = None,
-                    extra_payable_override: Optional[int] = None) -> dict:
+                    extra_payable_override: Optional[int] = None,
+                    learning_payable_override: Optional[int] = None,
+                    performance_payable_override: Optional[int] = None) -> dict:
     """Every value is a whole star. Deductions are applied once, as magnitudes."""
     n = normalized_research(R, W)
     research_pay = (int(research_payable_override) if research_payable_override is not None
                     else research_payable_from_normalized(n))
     extra_pay = (int(extra_payable_override) if extra_payable_override is not None
                  else min(int(extra_days), EXTRA_EFFORT_CAP))
-    learn_pay = payable_learning(L, W)
-    perf_pay = payable_performance(P, W)
+    learn_pay = (int(learning_payable_override) if learning_payable_override is not None
+                 else payable_learning(L, W))
+    perf_pay = (int(performance_payable_override) if performance_payable_override is not None
+                else payable_performance(P, W))
 
     attendance_group = min(int(attendance_star) + research_pay + extra_pay, ATTENDANCE_GROUP_MAX)
     learning_group = min(learn_pay + perf_pay + int(innovation) + int(ownership), LEARNING_GROUP_MAX)

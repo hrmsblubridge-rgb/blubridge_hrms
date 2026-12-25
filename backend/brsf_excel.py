@@ -34,6 +34,9 @@ from brsf_validation import (
     validate_monthly_entry,
     validate_override,
 )
+import brsf_excel_v2 as xl2
+import brsf_excel_v2_api as xl2api
+from brsf_v2 import is_v2, version_for_month
 
 MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July",
                "August", "September", "October", "November", "December"]
@@ -195,14 +198,37 @@ def _build_workbook(month: str, rows: list, batch_id: str) -> io.BytesIO:
 
 
 @api_router.get("/brsf/export")
-async def brsf_export(month: str, format: str = "xlsx",
+async def brsf_export(month: str, format: str = "xlsx", search: str = "", team: str = "",
                       current_user: dict = Depends(get_current_user)):
-    """Screenshot-style XLSX (merged bands + formulas) or the flat CSV variant."""
+    """Policy-version aware export: the selected reward month picks the template."""
     _require_star_admin(current_user)
     if not month or len(month) < 7:
         raise HTTPException(status_code=400, detail="A month (YYYY-MM) is required for export")
+
+    if is_v2(month):
+        if format == "csv":
+            raise HTTPException(
+                status_code=400,
+                detail=f"{_month_label(month)} uses Star Reward Policy V2, which is exported as an "
+                       f"Excel (.xlsx) workbook. Download the V2 workbook instead of CSV.")
+        data = await xl2api.v2_rows(month, search, team)
+        if data["W"] <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No eligible employee or review week was derived for {_month_label(month)}.")
+        labels, source_weeks = xl2api.week_labels(month, data["rows"])
+        batch = await xl2api.create_export_batch(month, data["W"], data["rows"], current_user,
+                                                 labels, source_weeks, data["filtered"])
+        buf = xl2.build_workbook(month, data["W"], data["rows"], batch)
+        stem = xl2.file_stem(month)
+        if batch["finalized"]:
+            stem += "_FINALIZED"
+        return StreamingResponse(
+            buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{stem}.xlsx"'})
+
     rows = await _month_rows(month)
-    stem = f"BRSF_Star_Reward_{_month_label(month).replace(' ', '_')}"
+    stem = f"BRSF_Star_Reward_{_month_label(month).replace(' ', '_')}_{version_for_month(month)}"
     if not _month_is_completed(month):
         stem += "_INCOMPLETE_MONTH"
 
@@ -283,6 +309,13 @@ async def brsf_import_preview(month: str = Form(...), file: UploadFile = FastAPI
     await require_open_month(month)
     content = await file.read()
     name = (file.filename or "").lower()
+    if is_v2(month):
+        if not name.endswith(".xlsx"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{_month_label(month)} uses Star Reward Policy V2 — upload the .xlsx workbook "
+                       f"downloaded from this module.")
+        return await xl2api.build_preview(month, content, file.filename, current_user)
     if name.endswith(".xlsx") or name.endswith(".xlsm"):
         parsed, source = _read_xlsx(content), "Excel Import"
     elif name.endswith(".csv"):
@@ -389,6 +422,17 @@ async def brsf_import_confirm(payload: dict = Body(...),
         raise HTTPException(status_code=400, detail="This import batch has already been applied")
     _require_completed_month(batch["month"])
     await require_open_month(batch["month"])
+
+    if batch.get("version") == "V2":
+        outcome = await xl2api.apply_batch(batch, current_user)
+        await db.brsf_import_batches.update_one(
+            {"id": batch["id"]},
+            {"$set": {"applied": True, "applied_at": _utc_now_iso(),
+                      "applied_count": outcome["applied"], "failed": outcome["failed"]}})
+        return {"success": True, "applied": outcome["applied"], "failed": outcome["failed"],
+                "message": f"{outcome['applied']} star value(s) imported for "
+                           f"{_month_label(batch['month'])} using Star Reward Policy V2. "
+                           "System values, verified evidence and salary data are untouched."}
 
     applied, failed = 0, []
     for ch in batch["changes"]:
