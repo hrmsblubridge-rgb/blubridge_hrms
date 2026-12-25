@@ -311,6 +311,19 @@ def _combine_six_weeks(buckets: list, lines: dict, review: list):
     return eff, merged, mapping
 
 
+def v2_eligible_window_start(emp: dict, month: str):
+    """First assessed day of the reward month for V2 (shared by every V2 path)."""
+    m_start, _ = _month_bounds(month)
+    conf = _parse_iso(emp.get("confirmation_date"))
+    if not conf:
+        return m_start
+    effective_conf = date(conf.year, conf.month, 1)       # confirmation month, day 1
+    join = _parse_iso(emp.get("date_of_joining"))
+    if join and join > effective_conf:
+        effective_conf = join
+    return max(m_start, effective_conf)
+
+
 async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
                      use_snapshot: bool = True, lines_override: Optional[dict] = None) -> dict:
     """Full V2 result for one employee/month. Pure read — never writes.
@@ -328,9 +341,14 @@ async def compute_v2(emp: dict, month: str, salary: Optional[dict] = None,
             return {**snap["result"], "from_snapshot": True}
     review: list = []
     m_start, m_end = _month_bounds(month)
-    conf = _parse_iso(emp.get("confirmation_date"))
-    win_start = max(m_start, conf) if conf else m_start
-    original_buckets = _week_buckets(win_start, m_end)
+    # V2 only: an employee confirmed on ANY day of the selected month is assessed from the
+    # first day of that confirmation month, so a mid-month confirmation never shortens the
+    # month's assessment calendar. Joining and employment end still bound the window, and
+    # the stored confirmation date itself is never changed.
+    # The assessment calendar always comes from the COMPLETE selected month: an individual's
+    # joining, confirmation, attendance, leave or relieving never changes the week count.
+    # Evidence itself stays limited to the employee's eligible window (handled upstream).
+    original_buckets = _week_buckets(m_start, m_end)
     lines = lines_override if lines_override is not None else await _lines_for(emp, month)
     buckets, lines, six_week_map = _combine_six_weeks(original_buckets, lines, review)
     W = v2.available_weeks(buckets)

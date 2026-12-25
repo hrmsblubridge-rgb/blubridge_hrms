@@ -73,6 +73,16 @@ LOCK = Protection(locked=True)
 OPEN = Protection(locked=False)
 
 
+def eff_col(col: str) -> str:
+    """Protected helper column on the hidden sheet holding the effective value of `col`."""
+    from openpyxl.utils import column_index_from_string
+    return get_column_letter(column_index_from_string(col) + 1)
+
+
+def eff_ref(col: str, row: int) -> str:
+    return f"'{META_SHEET}'!{eff_col(col)}{row}"
+
+
 def month_label(month: str) -> str:
     return f"{MONTH_NAMES[int(month[5:7]) - 1]} {month[:4]}"
 
@@ -297,12 +307,15 @@ def _main_sheet(wb: Workbook, month: str, W: int, rows: list) -> None:
             c.value = int(r["values"].get(code, 0))
             c.alignment = Alignment(horizontal="center")
             c.protection = OPEN
-        ws[f"X{row}"] = f"=G{row}"
-        ws[f"Y{row}"] = f"=H{row}"
-        ws[f"Z{row}"] = f"=VLOOKUP(MIN(15,ROUNDDOWN(J{row}*5/{W},0)),{conv},2,FALSE)"
-        ws[f"U{row}"] = (f"=MIN({v2.ATTENDANCE_GROUP_MAX},E{row}+I{row}+Z{row})"
-                         f"+MIN({v2.LEARNING_GROUP_MAX},F{row}+K{row}+X{row}+Y{row})")
-        ws[f"V{row}"] = f"=SUM(L{row}:T{row})"
+        ws[f"X{row}"] = f"={eff_ref('G', row)}"
+        ws[f"Y{row}"] = f"={eff_ref('H', row)}"
+        ws[f"Z{row}"] = (f"=VLOOKUP(MIN(15,ROUNDDOWN({eff_ref('J', row)}*5/{W},0)),"
+                         f"{conv},2,FALSE)")
+        ws[f"U{row}"] = (f"=MIN({v2.ATTENDANCE_GROUP_MAX},{eff_ref('E', row)}+"
+                         f"{eff_ref('I', row)}+Z{row})"
+                         f"+MIN({v2.LEARNING_GROUP_MAX},{eff_ref('F', row)}+"
+                         f"{eff_ref('K', row)}+X{row}+Y{row})")
+        ws[f"V{row}"] = f"=SUM('{META_SHEET}'!{eff_col('L')}{row}:{eff_col('T')}{row})"
         ws[f"W{row}"] = f"=U{row}+V{row}"
         for col in range(1, 27):
             c = ws.cell(row=row, column=col)
@@ -374,7 +387,7 @@ def _weekly_split_sheet(wb: Workbook, month: str, W: int, rows: list, week_label
         main_row = FIRST_DATA_ROW + i
         for code, label, norm, kind in criteria:
             col = COL_BY_CODE[code]
-            m = f"{main}!{col}{main_row}"
+            m = eff_ref(col, main_row)
             ws.cell(row=r, column=1, value=_sanitize(row["employee"].get("full_name")))
             ws.cell(row=r, column=2, value=f"{code} {label}")
             ws.cell(row=r, column=3, value=f"={m}")
@@ -416,7 +429,9 @@ def _checks_sheet(wb: Workbook, rows: list) -> None:
             "Verified Extra Effort Dates", "Two Extra Days Requirement",
             "Verified Learning Achievement Weeks", "Verified Performance Achievement Weeks",
             "Verified Research Achievement Weeks", "Raw Research Excess",
-            "Individual Recognition", "Team Recognition Points", "Team Average", "Review Status"]
+            "Individual Recognition (HRMS calculated)",
+            "Team Recognition Points (HRMS calculated)",
+            "Team Average (HRMS calculated)", "Review Status"]
     ws.append(head)
     for c in ws[1]:
         c.font = Font(bold=True, size=10)
@@ -488,8 +503,11 @@ def _variable_pay_sheet(wb: Workbook, month: str, rows: list) -> None:
         ws.cell(row=row, column=5, value=money.get("cap"))
         ws.cell(row=row, column=6, value=f"={stars}")
         ws.cell(row=row, column=7, value=int(res.get("extra_days") or 0))
+        gate = (f"AND({stars}>={v2.FULL_PAYOUT_MIN_SCORE},"
+                f"G{row}<{v2.FULL_PAYOUT_MIN_EXTRA_DAYS})")
         ws.cell(row=row, column=8, value=f"=IF({stars}<0,\"Disciplinary Review\","
-                                         f"VLOOKUP({stars},{rt},3,TRUE))")
+                                         f"IF({gate},\"Research Champion – Advanced\","
+                                         f"VLOOKUP({stars},{rt},3,TRUE)))")
         ws.cell(row=row, column=9, value=f"=IF({stars}<0,0,IF(AND({stars}>={v2.FULL_PAYOUT_MIN_SCORE},"
                                         f"G{row}<{v2.FULL_PAYOUT_MIN_EXTRA_DAYS}),6,"
                                         f"VLOOKUP({stars},{rt},2,TRUE)))")
@@ -500,9 +518,15 @@ def _variable_pay_sheet(wb: Workbook, month: str, rows: list) -> None:
         ws.cell(row=row, column=11, value=f"=IF({stars}<0,0,IF(AND({stars}>={v2.FULL_PAYOUT_MIN_SCORE},"
                                          f"G{row}<{v2.FULL_PAYOUT_MIN_EXTRA_DAYS}),10,"
                                          f"VLOOKUP({stars},{rt},4,TRUE)))")
-        ws.cell(row=row, column=12, value=f"=ROUND(E{row}*K{row}/{v2.PAYOUT_DENOMINATOR},2)")
-        ws.cell(row=row, column=13, value=f"=ROUND(L{row}*0.7,2)")
-        ws.cell(row=row, column=14, value=f"=ROUND(L{row}-M{row},2)")
+        # money appears only when the salary and the payout rate are genuinely known:
+        # a missing salary stays blank and is never shown as zero
+        ws.cell(row=row, column=12,
+                value=f"=IF(AND(ISNUMBER(E{row}),ISNUMBER(K{row})),"
+                      f"ROUND(E{row}*K{row}/{v2.PAYOUT_DENOMINATOR},2),\"\")")
+        ws.cell(row=row, column=13,
+                value=f"=IF(ISNUMBER(L{row}),ROUND(L{row}*0.7,2),\"\")")
+        ws.cell(row=row, column=14,
+                value=f"=IF(ISNUMBER(L{row}),ROUND(L{row}-M{row},2),\"\")")
         ws.cell(row=row, column=15, value=money.get("configuration_status"))
         for c in range(1, len(head) + 1):
             cell = ws.cell(row=row, column=c)
@@ -529,6 +553,15 @@ def _meta_sheet(wb: Workbook, month: str, W: int, rows: list, batch: dict) -> No
     for i, (k, v) in enumerate(info, start=2):
         meta.cell(row=i, column=1, value=k)
         meta.cell(row=i, column=2, value=str(v))
+    main = f"'{main_sheet_title(month)}'"
+    meta.cell(row=1, column=6, value="Protected effective values (a cleared cell keeps its "
+                                     "exported original; an explicit 0 is a real input)")
+    for i, r in enumerate(rows):
+        data_row = FIRST_DATA_ROW + i
+        for col, code, *_ in V2_COLUMNS:
+            original = int(r["values"].get(code, 0))
+            meta[f"{eff_col(col)}{data_row}"] = (
+                f"=IF(ISBLANK({main}!{col}{data_row}),{original},{main}!{col}{data_row})")
     start = len(info) + 4
     meta.cell(row=start - 1, column=1, value="Sheet Row")
     meta.cell(row=start - 1, column=2, value="Employee ID")
@@ -557,6 +590,8 @@ def build_workbook(month: str, W: int, rows: list, batch: dict,
     _checks_sheet(wb, rows)
     _policy_sheet(wb, month, W)
     _meta_sheet(wb, month, W, rows, batch)
+    wb.security.lockStructure = True          # no renaming / moving / unhiding of sheets
+    wb.calculation.fullCalcOnLoad = True
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)

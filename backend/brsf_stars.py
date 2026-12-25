@@ -429,6 +429,14 @@ async def compute_system_values(employee: dict, month: str) -> dict:
     """Central automated calculation — the single source of truth."""
     m_start, m_end = _month_bounds(month)
     conf = _parse_iso(employee.get("confirmation_date"))
+    if conf and _v2:
+        # V2 only: a confirmation on any day of the month is effective from the first day
+        # of that confirmation month, so the whole month is assessed. The stored
+        # confirmation date is never changed, and joining still bounds the window.
+        conf = date(conf.year, conf.month, 1)
+        join = _parse_iso(employee.get("date_of_joining"))
+        if join and join > conf:
+            conf = join
     win_start = max(m_start, conf) if conf else m_start
     if win_start > m_end:
         return {}

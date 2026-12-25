@@ -270,14 +270,19 @@ async def main():
     check("4j protected total columns carry formulas",
           [str(ws[f"{c}3"].value).startswith("=") for c in ("U", "V", "W", "X", "Y", "Z")],
           [True] * 6)
-    check("4k total positive formula uses the group caps", ws["U3"].value,
-          "=MIN(21,E3+I3+Z3)+MIN(49,F3+K3+X3+Y3)")
-    check("4l total negative formula", ws["V3"].value, "=SUM(L3:T3)")
+    check("4k total positive formula uses the group caps and the protected effective values",
+          ws["U3"].value,
+          "=MIN(21,'_BRSF_Metadata'!F3+'_BRSF_Metadata'!J3+Z3)"
+          "+MIN(49,'_BRSF_Metadata'!G3+'_BRSF_Metadata'!L3+X3+Y3)")
+    check("4l total negative formula sums the nine effective deductions", ws["V3"].value,
+          "=SUM('_BRSF_Metadata'!M3:U3)")
     check("4m total stars formula", ws["W3"].value, "=U3+W3".replace("W3", "V3"))
-    check("4n effective performance is the monthly entry itself", ws["X3"].value, "=G3")
-    check("4o effective learning is the monthly entry itself", ws["Y3"].value, "=H3")
+    check("4n effective performance is the monthly entry itself", ws["X3"].value,
+          "='_BRSF_Metadata'!H3")
+    check("4o effective learning is the monthly entry itself", ws["Y3"].value,
+          "='_BRSF_Metadata'!I3")
     check("4p converted research uses the policy lookup table", ws["Z3"].value,
-          "=VLOOKUP(MIN(15,ROUNDDOWN(J3*5/5,0)),Policy!$E$5:$F$20,2,FALSE)")
+          "=VLOOKUP(MIN(15,ROUNDDOWN('_BRSF_Metadata'!K3*5/5,0)),Policy!$E$5:$F$20,2,FALSE)")
     check("4q employee columns are protected",
           [ws[f"{c}3"].protection.locked for c in "ABCD"], [True] * 4)
     check("4r star input columns are editable",
@@ -329,10 +334,10 @@ async def main():
           [split.cell(row=r, column=2).value for r in range(2, 6)],
           ["P02 Performance", "P04 Learning", "P05 Research Engagement",
            "N04 Short Research Duration"])
-    check("4an weekly split uses the approved distribution formula",
+    check("4an weekly split distributes the protected effective value",
           split.cell(row=3, column=4).value,
-          "=SIGN('BRSF October 2026 V2'!H3)*(INT(ABS('BRSF October 2026 V2'!H3)/5)"
-          "+IF(MOD(ABS('BRSF October 2026 V2'!H3),5)>=1,1,0))")
+          "=SIGN('_BRSF_Metadata'!I3)*(INT(ABS('_BRSF_Metadata'!I3)/5)"
+          "+IF(MOD(ABS('_BRSF_Metadata'!I3),5)>=1,1,0))")
     check("4ao weekly split has one column per effective week and no week 6",
           split.cell(row=1, column=9).value.startswith("Distributed Total"), True)
     vp = wb["Variable pay"]
@@ -747,7 +752,8 @@ async def main():
     wsf = wbf[wbf.sheetnames[0]]
     check("10d February 2027 exports a four-week workbook", wsf["A1"].value,
           "BRSF February 2027 V2 — 4 effective week(s)")
-    check("10e a four-week monthly entry is already the effective score", wsf["Y3"].value, "=H3")
+    check("10e a four-week monthly entry is already the effective score", wsf["Y3"].value,
+          "='_BRSF_Metadata'!I3")
     febsplit = wbf["Weekly split"]
     check("10f a four-week workbook has no week 5 column",
           [febsplit.cell(row=1, column=i).value for i in (7, 8)],
@@ -892,6 +898,112 @@ async def main():
     check("14b with the approved message", body["detail"],
           "This workbook uses an earlier Star Reward template. Export a fresh workbook for the "
           "selected month and reapply your changes.")
+
+    print("\n== 15. Mid-month confirmation (V2 only) ==")
+    conf_cases = [("2026-10-01", 5), ("2026-10-19", 5), ("2026-10-31", 5)]
+    scores = []
+    for conf, want_w in conf_cases:
+        emp_c = await seed(db, f"XLC{conf[8:]}", f"Confirmed {conf}", "2026-10",
+                           research_minutes=700, sundays=2)
+        await db.employees.update_one({"id": emp_c["id"]},
+                                      {"$set": {"confirmation_date": conf,
+                                                "date_of_joining": "2025-01-01"}})
+        emp_c = await db.employees.find_one({"id": emp_c["id"]}, {"_id": 0})
+        await brsf_stars.sync_lines(emp_c, "2026-10")
+        await set_manual(db, emp_c, "2026-10", "P03", 10)
+        await set_manual(db, emp_c, "2026-10", "P07", 4)
+        await set_manual(db, emp_c, "2026-10", "P04", 0, mode="weekly",
+                         weekly=[{"week": i + 1, "value": 4} for i in range(5)])
+        await set_manual(db, emp_c, "2026-10", "P02", 0, mode="weekly",
+                         weekly=[{"week": i + 1, "value": 3} for i in range(5)])
+        res_c = await v2api.compute_v2(emp_c, "2026-10", use_snapshot=False)
+        check(f"15a a confirmation on {conf} still uses the full month calendar",
+              res_c["W"], want_w)
+        check(f"15b no spurious configuration warning for {conf}",
+              [f for f in (res_c.get("review_flags") or []) if "configuration" in f.lower()], [])
+        check(f"15c the assessment starts on 1 October for {conf}",
+              res_c["weeks"][0]["start"], "2026-10-01")
+        check(f"15d the stored confirmation date is untouched for {conf}",
+              (await db.employees.find_one({"id": emp_c["id"]}))["confirmation_date"], conf)
+        scores.append(res_c["score"])
+        if conf == "2026-10-19":
+            check("15e a mid-month confirmation keeps the full cap, never prorated",
+                  res_c["money"]["cap"], 13200.0)
+    check("15f identical histories score identically whatever day of the month confirmed",
+          len(set(scores)), 1)
+
+    emp_j = await seed(db, "XLJOIN", "Joined Mid October", "2026-10",
+                       research_minutes=700, sundays=0)
+    await db.employees.update_one({"id": emp_j["id"]},
+                                  {"$set": {"date_of_joining": "2026-10-10",
+                                            "confirmation_date": "2026-10-19"}})
+    emp_j = await db.employees.find_one({"id": emp_j["id"]}, {"_id": 0})
+    await brsf_stars.sync_lines(emp_j, "2026-10")
+    res_j = await v2api.compute_v2(emp_j, "2026-10", use_snapshot=False)
+    check("15g the month calendar stays whole while evidence starts at the joining date",
+          (res_j["W"], res_j["weeks"][0]["start"], res_j["R"]), (5, "2026-10-01", 12))
+    check("15g2 the eligible window itself starts on the joining date",
+          v2api.v2_eligible_window_start(emp_j, "2026-10").isoformat(), "2026-10-10")
+    check("15h a confirmation in October gives no eligibility for September",
+          brsf_stars._month_eligible(emp_j, "2026-09"), False)
+    emp_noconf = dict(emp_j)
+    emp_noconf["confirmation_date"] = ""
+    check("15i a missing confirmation date stays ineligible",
+          brsf_stars._month_eligible(emp_noconf, "2026-10"), False)
+    check("15j February 2027 keeps four weeks for a 15 February confirmation",
+          v2api.v2_eligible_window_start({"confirmation_date": "2027-02-15",
+                                          "date_of_joining": "2025-01-01"}, "2027-02").isoformat(),
+          "2027-02-01")
+    check("15k a May 2027 confirmation starts on 1 May",
+          v2api.v2_eligible_window_start({"confirmation_date": "2027-05-18",
+                                          "date_of_joining": "2025-01-01"}, "2027-05").isoformat(),
+          "2027-05-01")
+    check("15l an earlier confirmation keeps the normal month start",
+          v2api.v2_eligible_window_start({"confirmation_date": "2025-07-01",
+                                          "date_of_joining": "2025-01-01"}, "2026-10").isoformat(),
+          "2026-10-01")
+
+    print("\n== 16. Payout classification and workbook protection ==")
+    for stars, days, want in ((67, 2, ("Research Premier", 7, 11)),
+                              (67, 1, ("Research Champion – Advanced", 6, 10)),
+                              (67, 0, ("Research Champion – Advanced", 6, 10)),
+                              (70, 1, ("Research Champion – Advanced", 6, 10)),
+                              (70, 2, ("Research Premier", 7, 11)),
+                              (66, 2, ("Research Champion – Advanced", 6, 10)),
+                              (65, 0, ("Research Champion – Advanced", 6, 10))):
+        r = v2.rating_for(stars, days)
+        check(f"16a {stars} stars with {days} verified day(s)",
+              (r["level"], r["rating"], r["k"]), want)
+    status, book_bytes = call("GET", "/brsf/export?month=2026-10", token, raw=True)
+    wbp = openpyxl.load_workbook(io.BytesIO(book_bytes))
+    check("16b the workbook structure is locked", bool(wbp.security.lockStructure), True)
+    check("16c the workbook recalculates on open", wbp.calculation.fullCalcOnLoad, True)
+    check("16d no password is needed to open the workbook",
+          bool(getattr(wbp.security, "workbookPassword", None)), False)
+    vpp = wbp["Variable pay"]
+    check("16e the payout band uses the same gate as the rating and the numerator",
+          "Research Champion – Advanced" in str(vpp["H2"].value), True)
+    metap = wbp["_BRSF_Metadata"]
+    check("16f the hidden sheet carries a protected effective value per input cell",
+          str(metap["F3"].value).startswith("=IF(ISBLANK("), True)
+    check("16g a cleared cell falls back to its exported original",
+          str(metap["F3"].value).endswith("!E3)"), True)
+    check("16h the helper cells are protected", metap["F3"].protection.locked, True)
+    wsp = wbp[wbp.sheetnames[0]]
+    check("16i the monthly checks name recognition as HRMS calculated",
+          wbp["Monthly checks"]["M1"].value, "Individual Recognition (HRMS calculated)")
+    row_blank = next(r for r in range(3, wsp.max_row + 1)
+                     if wsp[f"A{r}"].value == "Excel Max Case")
+    cleared = edit(book_bytes, "Excel Max Case", {"H": None, "N": None})
+    status, cl = call("POST", "/brsf/import/preview", token,
+                      files={"file": ("cleared.xlsx", cleared)}, form={"month": "2026-10"})
+    check("16j clearing cells proposes no write", (status, cl["summary"]["changed_values"]),
+          (200, 0))
+    zeroed2 = edit(book_bytes, "Excel Max Case", {"H": 0})
+    status, z2 = call("POST", "/brsf/import/preview", token,
+                      files={"file": ("zero2.xlsx", zeroed2)}, form={"month": "2026-10"})
+    check("16k an explicit zero is still a deliberate override",
+          [(c["code"], c["imported"]) for c in z2["changes"]], [("P04", 0)])
 
     print("\n" + ("ALL PASS" if not FAILED else f"FAILURES: {FAILED}"))
     return 1 if FAILED else 0

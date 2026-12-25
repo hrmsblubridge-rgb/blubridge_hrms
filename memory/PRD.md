@@ -3800,3 +3800,79 @@ Frontend: a new monetary section inside the existing preview modal with a search
 - Live Atlas verified read-only before and after: 175 employees, 2,317 star lines, 0 Excel-V2 audit
   rows, 0 applied V2 imports. The 3 export-baseline rows in production are from the user's own
   failed Export clicks (10:15–10:28 today) and hold no employee star data.
+
+---
+
+## 2026-12-25 (Excel R2 corrections) — MID-MONTH CONFIRMATION, CLASSIFICATION, PROTECTION, BASELINE
+
+### 3A Mid-month confirmation (V2 only) — root cause and fix
+Roster eligibility was already correct (`_month_eligible` admits a confirmation on any day of the
+month), but the **assessment window** used `max(month start, confirmation date)` in both
+`brsf_stars.compute_system_values()` (evidence generation) and `brsf_v2_api.compute_v2()`
+(scoring). A 19-Oct confirmation therefore produced a 2-week calendar and lost all evidence from
+1–18 Oct. Fixes:
+- `brsf_stars.compute_system_values()` — **V2 months only** (`_v2` guard): the effective
+  confirmation becomes the **first day of the confirmation month**, still bounded by the actual
+  joining date. V1 keeps the original behaviour.
+- `brsf_v2_api.v2_eligible_window_start()` — new shared helper (same rule) used by V2.
+- `compute_v2()` now derives the assessment calendar from the **complete selected month**
+  (`_week_buckets(m_start, m_end)`), so an individual's joining, confirmation, attendance, leave or
+  relieving can never change the week count; evidence stays limited to the eligible window.
+- Stored confirmation/joining/salary dates, the Employee module, V1 and all other modules unchanged.
+- Verified: confirmations on 1 / 19 / 31 Oct with identical histories now all score **67, W=5,
+  assessment start 01-10-2026, cap ₹13,200, no configuration warning** (was 67 / 61 / 58 with 2–5
+  weeks). Joining 10-Oct keeps W=5 with evidence from 10-Oct. September stays ineligible for an
+  October confirmation; a missing confirmation date stays ineligible.
+
+### 10A Salary diagnosis (no defect found)
+`applicable_salary()` correctly resolves the latest configuration effective **on or before** the
+month. The reviewed October workbook was generated from the **isolated dummy database**, where most
+dummy employees have no salary row — hence 23 "Pending Salary Configuration"; the one
+"Configuration Review Required" is a deliberate review fixture. Read-only check of the live DB:
+24 of 32 confirmed Research-Unit employees have a salary effective ≤ 2026-10, and 4 have their
+first salary **after** October (correctly pending, never back-dated). End-to-end proof in the
+isolated DB: ₹45,000 → cap ₹9,000, ₹55,000 → ₹11,000, ₹66,000 → ₹13,200, missing → blank + Pending.
+Variable pay money cells are now guarded (`IF(AND(ISNUMBER(cap),ISNUMBER(rate)),…,"")`) so a
+missing salary stays blank in gross, cap, reward and both shares instead of showing 0.00.
+
+### 10B Payout classification
+The Variable pay **Payout Band** column used a plain VLOOKUP while Rating / Level / Numerator
+applied the two-verified-days gate. All four now use the same final eligible classification:
+67+ with ≥2 verified days → Research Premier / 7 / 11; 67+ with 0–1 → Research Champion –
+Advanced / 6 / 10 (verified for 65, 66, 67, 70 stars × 0/1/2 days).
+
+### 4 / 4A Protection and protected baseline
+- `wb.security.lockStructure = True` and `fullCalcOnLoad = True` — sheets cannot be renamed, moved,
+  added or unhidden; no password is needed to open, edit, filter, save or re-upload.
+- Every editable cell E–T now has a protected effective-value helper on the hidden sheet
+  (`=IF(ISBLANK(main!E3),<exported original>,main!E3)`), and U, V, X, Y, Z plus the weekly split
+  all read those helpers, so a **cleared cell keeps its exported original** while an explicit 0 is a
+  real input. V sums the nine effective deductions (never the raw L–T range).
+- Server side is unchanged and authoritative: blank = NO WRITE, explicit zero = authorized override.
+
+### 9A Monthly checks recognition
+Recognition columns are now labelled "(HRMS calculated)" and stay protected server-computed values;
+the authoritative current-vs-proposed recognition is shown per employee in the import preview
+(38 → 34 verified in the browser). A secure offline team-average formula is **not** implemented —
+the whole-team baseline cannot be exposed in a filtered workbook without leaking excluded records;
+this is the documented deviation, per the prompt's own "show HRMS recalculation required" option.
+
+### Verification
+- `tests/test_excel_v2.py` — **ALL PASS (346 checks)**, incl. new sections 15 (mid-month
+  confirmation) and 16 (classification, structure protection, baseline helpers, cleared vs zero).
+- Full regression green: acceptance 96/96, phase2 34/34 + 34/34, **V1 13/13**, V2 policy, six-week /
+  ownership, V2 math, calendar money, validity snapshot, salary import, leave engine.
+- Browser (isolated dummy admin): export 0.5s → `BRSF_Star_Reward_October_2026_V2.xlsx`; preview
+  shows 3 changed values with the cleared Learning cell proposing nothing; monetary row 67→59,
+  rating 7→5, cap ₹11,000, 7/11, ₹11,000.00 → ₹7,000.00, −₹4,000.00, recognition 38→34; cancel left
+  data unchanged; confirm saved P03 +7 Manual, P07 0 Manual, N09 −1 override, P04 +20 preserved.
+- Five workbooks regenerated by the app into `/app/backend/tests/exports/` (and mirrored at
+  `/app/frontend/public/brsf-samples/`) with ₹45,000 / ₹55,000 / ₹66,000 / missing salary,
+  mid-month confirmations, Innovation spread and nonuniform weekly evidence.
+- Live Atlas re-verified read-only after restoring config: 175 employees, 2,317 star lines,
+  28 salary rows, 0 applied V2 imports, 0 Excel-V2 audit rows. No deployment, no live writes.
+
+### Not verified this round
+Spreadsheet-application (Excel/LibreOffice) rendering, the browser "Auto Calculate after import"
+click (covered at API level by repeated `sync_lines`), limited-permission stars-only role
+(single HR-admin role exists), and the live-browser export button (production password unknown).
