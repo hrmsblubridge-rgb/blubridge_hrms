@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { useAuth } from '../contexts/AuthContext';
 import { MonthlyView } from '../components/brsf/employee/MonthlyView';
 import { MonthComparison } from '../components/brsf/employee/MonthComparison';
+import { RewardLevelsTab } from '../components/brsf/employee/RewardLevelsTab';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -29,7 +30,11 @@ const EmployeeStarReward = () => {
   const [comparisonError, setComparisonError] = useState('');
   const [comparisonLoading, setComparisonLoading] = useState(false);
   const [comparisonAvailable, setComparisonAvailable] = useState(true);
+  const [levelsMonth, setLevelsMonth] = useState('');
+  const [levels, setLevels] = useState(null);
+  const [levelsLoading, setLevelsLoading] = useState(false);
   const monthRequest = useRef(0);
+  const levelsRequest = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -49,6 +54,7 @@ const EmployeeStarReward = () => {
         if (!active) return;
         setMonths(res.data?.months || []);
         setMonth(res.data?.default_month || '');
+        setLevelsMonth(res.data?.default_month || '');
         setComparisonAvailable(!!res.data?.comparison_available);
         if (res.data?.comparison_default) {
           setFrom(res.data.comparison_default.from_month);
@@ -83,6 +89,17 @@ const EmployeeStarReward = () => {
       .finally(() => { if (seq === monthRequest.current) setMonthlyLoading(false); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month, allowed, token]);
+
+  useEffect(() => {
+    if (!levelsMonth || allowed !== true || tab !== 'levels') return;
+    const seq = ++levelsRequest.current;
+    setLevelsLoading(true);
+    axios.get(`${API}/employee/star-rewards/reward-levels`, { headers: H, params: { month: levelsMonth } })
+      .then((res) => { if (seq === levelsRequest.current) setLevels(res.data); })
+      .catch(() => { if (seq === levelsRequest.current) setLevels(null); })
+      .finally(() => { if (seq === levelsRequest.current) setLevelsLoading(false); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [levelsMonth, allowed, tab, token]);
 
   const runComparison = useCallback(async (f, t) => {
     const fromM = f || from;
@@ -144,10 +161,14 @@ const EmployeeStarReward = () => {
       <div className="mt-5 flex items-center gap-8 border-b border-slate-200">
         <TabButton id="monthly" label="Monthly view" />
         <TabButton id="comparison" label="Month comparison" />
+        <TabButton id="levels" label="Reward Levels" />
       </div>
 
       <div className="mt-8">
-        {tab === 'monthly' ? (
+        {tab === 'levels' ? (
+          <RewardLevelsTab reference={levels} months={months} month={levelsMonth}
+                           onMonthChange={setLevelsMonth} loading={levelsLoading} />
+        ) : tab === 'monthly' ? (
           <MonthlyView data={monthly} months={months} month={month}
                        onMonthChange={setMonth} loading={monthlyLoading} />
         ) : (

@@ -673,9 +673,8 @@ const StarReward = () => {
             <TabsTrigger value="variable-pay" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-6" data-testid="tab-variable-pay">
               <Wallet className="w-4 h-4 mr-2" /> Variable Pay
             </TabsTrigger>
-            <TabsTrigger value="awards" className="rounded-lg data-[state=active]:bg-white data-[state=active]:shadow-sm px-6" data-testid="tab-awards">
-              <Award className="w-4 h-4 mr-2" /> Awards &amp; Alerts
-            </TabsTrigger>
+            {/* Awards & Alerts: primary tab trigger hidden on request. The tab content,
+                component, routes, APIs and all award/alert functionality remain intact. */}
           </TabsList>
 
           <TabsContent value="employees" className="mt-4">

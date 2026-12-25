@@ -564,3 +564,104 @@ async def employee_reward_comparison(from_month: str, to_month: str,
         "not_generated_month_labels": [r["month_label"] for r in missing],
         "rows": rows,
     }
+
+
+# ---------------------------------------------------------- reward level reference
+def _pct(value: float) -> str:
+    return f"{int(round(value))}%" if abs(value - round(value)) < 1e-9 else f"{value:.2f}%"
+
+
+def _v2_levels() -> list:
+    """Built from the authoritative V2 rating table — presentation only."""
+    rows, table = [], v2.RATING_TABLE
+    for i, (floor, rating, level, k) in enumerate(table):
+        upper = table[i - 1][0] - 1 if i else None
+        label = f"{floor} and above" if upper is None else (
+            f"{floor}\u2013{upper}" if floor != upper else str(floor))
+        share = k / v2.PAYOUT_DENOMINATOR
+        rows.append({
+            "stars": label, "rating": rating, "level": level,
+            "payout": _pct(share * 100), "fraction": f"{k}/{v2.PAYOUT_DENOMINATOR}",
+            "learning": _pct(share * 70), "attendance": _pct(share * 30),
+            "highest": floor == v2.FULL_PAYOUT_MIN_SCORE,
+        })
+    return rows
+
+
+def _v1_levels(include_cash: bool) -> list:
+    """Built from the authoritative V1 reward bands — presentation only."""
+    from brsf_overall import REWARD_BANDS, UNSAFE_BAND
+    rows = []
+    for i, (floor, category, cash, _action) in enumerate(REWARD_BANDS):
+        upper = REWARD_BANDS[i - 1][0] - 1 if i else None
+        label = f"{floor} and above" if upper is None else (
+            f"{floor}\u2013{upper}" if floor != upper else str(floor))
+        row = {"stars": label, "level": category}
+        if include_cash:
+            row["cash"] = cash
+        rows.append(row)
+    row = {"stars": "0 and below", "level": UNSAFE_BAND[0]}
+    if include_cash:
+        row["cash"] = UNSAFE_BAND[1]
+    rows.append(row)
+    return rows
+
+
+PREMIER_NOTE = {
+    "title": "Research Premier requires 67 or more stars and at least two verified extra workdays.",
+    "detail": ("With fewer than two verified days, the highest possible level is "
+               "Research Champion \u2013 Advanced (90.91% of the cap)."),
+}
+
+
+def _levels_payload(version: str, include_cash: bool) -> dict:
+    if version == "V2":
+        return {"version": "V2", "columns": 6, "levels": _v2_levels(),
+                "note": PREMIER_NOTE, "effective_from": "October 2026",
+                "explanation": ("Each percentage is a share of the full monthly reward cap. "
+                                "Learning and attendance make up the total payout.")}
+    if version == "V1":
+        return {"version": "V1", "columns": 3 if include_cash else 2,
+                "levels": _v1_levels(include_cash), "note": None, "effective_from": None,
+                "explanation": ("Reward levels applied to monthly star totals up to "
+                                "September 2026.")}
+    return {"version": version, "columns": 0, "levels": [], "note": None,
+            "effective_from": None,
+            "explanation": "Reward level information is not available for this policy version."}
+
+
+@api_router.get("/employee/star-rewards/reward-levels")
+async def employee_reward_levels(month: str, current_user: dict = Depends(get_current_user)):
+    """Generic, non-monetary reward level reference for the selected reward month."""
+    await _me(current_user)
+    _validate_month(month)
+    payload = _levels_payload(v2.version_for_month(month), include_cash=False)
+    payload.update({"month": month, "month_label": _label(month)})
+    return payload
+
+
+@api_router.get("/brsf/policy-reference")
+async def brsf_policy_reference(from_month: str, to_month: str,
+                                current_user: dict = Depends(get_current_user)):
+    """Policy versions covering an applied Overall Star period (Admin / HR Admin)."""
+    from brsf_stars import _require_star_admin
+    _require_star_admin(current_user)
+    for m in (from_month, to_month):
+        if not m or len(m) != 7 or m[4] != "-":
+            raise HTTPException(status_code=400, detail="A month range (YYYY-MM) is required")
+    if _months_between(from_month, to_month) < 0:
+        from_month, to_month = to_month, from_month
+    spans, cursor = {}, from_month
+    while _months_between(cursor, to_month) >= 0:
+        ver = v2.version_for_month(cursor)
+        span = spans.setdefault(ver, {"from_month": cursor, "to_month": cursor})
+        span["to_month"] = cursor
+        cursor = _shift(cursor, 1)
+    versions = sorted(spans)
+    return {
+        "from_month": from_month, "to_month": to_month, "versions": versions,
+        "default_version": versions[-1] if versions else None,
+        "periods": {v: {"label": f"{_label(s['from_month'])} \u2013 {_label(s['to_month'])}"}
+                    for v, s in spans.items()},
+        "references": {v: _levels_payload(v, include_cash=True) for v in versions},
+    }

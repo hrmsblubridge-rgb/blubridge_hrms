@@ -4066,3 +4066,60 @@ and the Stars column stays visible on a 390px screen. No Admin or HR Admin file 
 ### Limitation
 The employee comparison aggregate is a presentation figure only; it is never fed into any
 financial or award calculation, and finalization semantics are unchanged.
+
+---
+
+## 2026-12-25 (v6) — Awards tab hidden, Admin Star Reward Levels, Employee Reward Levels tab
+
+### Change 1 — Awards & Alerts primary tab hidden (frontend only)
+`pages/StarReward.js`: only the `TabsTrigger value="awards"` block was removed (replaced by a
+comment). The `TabsContent value="awards"`, the component, its routes, every award/alert backend
+endpoint, permissions, records, flags, escalations and automation are untouched. Verified: admin
+sees exactly `Employees | Teams | Overall Star | Employee Gross Salary | Variable Pay`,
+`[data-testid="tab-awards"]` count 0, no focusable leftover, and
+`/api/brsf/v2/awards`, `/alerts`, `/no-show` still return 200 for HR while an employee still gets 403.
+`activeTab` is in-memory and defaults to `employees`, so no invalid saved tab is possible.
+
+### Change 2 — Admin Overall Star bottom reference
+`components/brsf/BrsfOverallStar.jsx`: the badge-list "Cash Reward Bands" block was replaced by a
+"Star Reward Levels" card (heading, policy badge, applicable period, explanation, table, note).
+Everything above it — filters, summary cards, employee rows, monthly Star/Cash columns, sorting,
+pagination, scrolling, Excel/CSV — is unchanged. New read-only endpoint
+`GET /api/brsf/policy-reference?from_month=&to_month=` (HR only, `_require_star_admin`) resolves the
+versions of the **applied** calendar range with `brsf_v2.version_for_month`, returns each version's
+span label and its reference rows (V1 rows include the authoritative `brsf_overall.REWARD_BANDS`
+cash, V2 rows from `brsf_v2.RATING_TABLE`). Mixed ranges render a V1 | V2 segmented switch that
+defaults to V2 and only swaps the reference — the report, filters, totals and exports stay put
+(verified in the browser: row count, Total Cash Reward and From Month unchanged after switching).
+
+### Change 3 — Employee "Reward Levels" third tab
+`pages/EmployeeStarReward.js` gained a third tab (Monthly view stays default and keeps its month;
+the comparison range is untouched) rendering
+`components/brsf/employee/RewardLevelsTab.jsx` with its own reward-month selector and a stale-
+response guard. New endpoint `GET /api/employee/star-rewards/reward-levels?month=` (module-
+visibility guarded, session identity) returns an allowlisted generic reference only:
+`stars, rating, level, payout, fraction, learning, attendance, highest` — never cash, salary, cap
+or any personal amount; V1 months return level names only (2 columns).
+Shared presentation component `components/brsf/RewardLevelsTable.jsx` is used by both sides.
+
+### Verification
+- `tests/test_employee_star_view.py` — **ALL PASS, 150 checks** (was 123). New §13 asserts the nine
+  V2 bands exactly (100% 11/11 … 0% 0/11, both Rating-6 rows, 70/30 shares, 13.64% attendance kept
+  as approved), the Premier note, V1 level names without cash, rejection of the current month,
+  V1-only / V2-only / mixed (default V2) / cross-year admin resolution, admin V1 cash amounts, and
+  403 for an employee on the admin reference. §7 keeps the personalized payloads financially
+  restricted and adds a focused allowlist check for the new generic reference.
+- Regression: Excel V2 **364/364**, V1 regression **13/13**, final acceptance **96/96**.
+- Browser: admin five tabs + V2 reference + V1 reference with cash + switch-preserves-report;
+  employee three tabs with Monthly view default, V2 six-column reference (Nov 2026), V1
+  non-monetary reference (Sep 2026, no ₹ anywhere), Monthly view month preserved, and 390px mobile
+  with zero page overflow.
+- Live Atlas restored, read-only check: 175 employees, 2,317 star lines, 0 month locks, awards and
+  flags collections untouched, live `star_reward` visibility unchanged (enabled, SELECTED_ONLY).
+  No production write, no deployment. Files changed: `brsf_employee.py`, its test,
+  `BrsfOverallStar.jsx`, `EmployeeStarReward.js`, `StarReward.js` (one tab trigger) plus two new
+  presentation components.
+
+### Limitation
+The reference percentages are presentation values derived from `RATING_TABLE`; the monetary engine
+keeps its own precise calculation and was not touched.

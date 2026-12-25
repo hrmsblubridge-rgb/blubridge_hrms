@@ -388,8 +388,75 @@ async def main():
             {"$set": {"year": 2026, "month": mon, "finalized": True, "finalized_by": "fixture",
                       "finalized_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
 
+    print("\n== 13. Reward level reference ==")
+    lv = await brsf_employee.employee_reward_levels(month="2026-10", current_user=user)
+    check("13a a V2 month resolves to the V2 reference", (lv["version"], lv["columns"]), ("V2", 6))
+    check("13b all nine V2 bands are listed", len(lv["levels"]), 9)
+    check("13c the bands match the approved policy table",
+          [(l["stars"], l["rating"], l["level"], l["payout"], l["fraction"],
+            l["learning"], l["attendance"]) for l in lv["levels"]],
+          [("67 and above", 7, "Research Premier", "100%", "11/11", "70%", "30%"),
+           ("65\u201366", 6, "Research Champion \u2013 Advanced", "90.91%", "10/11", "63.64%", "27.27%"),
+           ("60\u201364", 6, "Research Champion", "81.82%", "9/11", "57.27%", "24.55%"),
+           ("55\u201359", 5, "Research Outstanding", "63.64%", "7/11", "44.55%", "19.09%"),
+           ("50\u201354", 4, "Research Excellence", "45.45%", "5/11", "31.82%", "13.64%"),
+           ("45\u201349", 3, "Research Elite", "27.27%", "3/11", "19.09%", "8.18%"),
+           ("40\u201344", 2, "Research Consistent", "18.18%", "2/11", "12.73%", "5.45%"),
+           ("35\u201339", 1, "Satisfactory", "9.09%", "1/11", "6.36%", "2.73%"),
+           ("0\u201334", 0, "Development", "0%", "0/11", "0%", "0%")])
+    check("13d only the top band is highlighted",
+          [l["highest"] for l in lv["levels"]].count(True), 1)
+    check("13e the Research Premier eligibility note is included",
+          "two verified extra workdays" in lv["note"]["title"], True)
+    check("13f no monetary value reaches the employee reference",
+          any("cash" in l for l in lv["levels"]), False)
+    lv1 = await brsf_employee.employee_reward_levels(month="2026-09", current_user=user)
+    check("13g a V1 month resolves to the V1 reference",
+          (lv1["version"], lv1["columns"], len(lv1["levels"])), ("V1", 2, 9))
+    check("13h V1 keeps its original level names",
+          [l["level"] for l in lv1["levels"]][:3],
+          ["Research Premier", "Research Champion", "Research Outstanding"])
+    check("13i V1 cash amounts are never sent to an employee",
+          any("cash" in l for l in lv1["levels"]), False)
+    try:
+        await brsf_employee.employee_reward_levels(month="2027-01", current_user=user)
+        check("13j the current month is rejected", "allowed", "rejected")
+    except Exception as e:
+        check("13j the current month is rejected", "not a completed month" in str(e), True)
+    admin = {"id": "fixture-admin", "role": "hr", "employee_id": None}
+    v1_only = await brsf_employee.brsf_policy_reference(
+        from_month="2026-07", to_month="2026-09", current_user=admin)
+    check("13k a V1-only period offers only V1", v1_only["versions"], ["V1"])
+    v2_only = await brsf_employee.brsf_policy_reference(
+        from_month="2026-10", to_month="2026-11", current_user=admin)
+    check("13l a V2-only period offers only V2", v2_only["versions"], ["V2"])
+    mixed_ref = await brsf_employee.brsf_policy_reference(
+        from_month="2026-07", to_month="2026-11", current_user=admin)
+    check("13m a mixed period offers both and defaults to V2",
+          (mixed_ref["versions"], mixed_ref["default_version"]), (["V1", "V2"], "V2"))
+    check("13n each version reports its own span",
+          (mixed_ref["periods"]["V1"]["label"], mixed_ref["periods"]["V2"]["label"]),
+          ("July 2026 \u2013 September 2026", "October 2026 \u2013 November 2026"))
+    check("13o the admin V1 reference keeps the original cash amounts",
+          [(l["stars"], l["cash"]) for l in mixed_ref["references"]["V1"]["levels"]][:2],
+          [("25 and above", 11000), ("22\u201324", 9000)])
+    check("13p the admin V2 reference matches the employee bands",
+          [l["payout"] for l in mixed_ref["references"]["V2"]["levels"]],
+          [l["payout"] for l in lv["levels"]])
+    cross = await brsf_employee.brsf_policy_reference(
+        from_month="2026-11", to_month="2027-01", current_user=admin)
+    check("13q a cross-year period resolves correctly",
+          (cross["versions"], cross["default_version"]), (["V2"], "V2"))
+    try:
+        await brsf_employee.brsf_policy_reference(
+            from_month="2026-07", to_month="2026-11", current_user=user)
+        check("13r an employee cannot read the admin monetary reference", "allowed", "rejected")
+    except Exception:
+        check("13r an employee cannot read the admin monetary reference", True, True)
+
     print("\n== 7. No financial data and no writes ==")
     import json
+    # personalized result payloads stay fully financially restricted
     blob = json.dumps([oct26, dec26, cmp3, mixed, prov]).lower()
     for word in ("salary", "gross", "payout", "reward_amount", "cap", "variable_pay",
                  "learning_share", "attendance_share", "monetary", "₹"):
@@ -399,6 +466,13 @@ async def main():
     check("7c no override or audit internals are exposed",
           any(k in blob for k in ("override_value", "manual_entered_by", "audit",
                                   "system_value", "admin")), False)
+    ref_blob = json.dumps([lv, lv1]).lower()
+    for word in ("salary", "gross", "\u20b9", "amount", "cash", "monetary", "variable_pay",
+                 "employee_id"):
+        check(f"7a2 the generic reference carries no '{word}'", word in ref_blob, False)
+    check("7a3 the reference fields are limited to the approved allowlist",
+          sorted({k for l in lv["levels"] for k in l}),
+          ["attendance", "fraction", "highest", "learning", "level", "payout", "rating", "stars"])
     check("7d reading never created or changed a star line",
           await db.brsf_star_lines.count_documents({}), lines_before)
     check("7e reading never created a V2 result snapshot",

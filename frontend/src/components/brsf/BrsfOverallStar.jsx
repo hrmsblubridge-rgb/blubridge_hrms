@@ -9,6 +9,7 @@ import { MonthPicker } from '../ui/month-picker';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Loader2, FileSpreadsheet, Download, RotateCcw, Search, ArrowUpDown, IndianRupee } from 'lucide-react';
 import BrsfExportImport from './BrsfExportImport';
+import { RewardLevelsTable, PolicyBadge, PolicySwitch } from './RewardLevelsTable';
 import { fmtDate } from './format';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -34,6 +35,8 @@ const BrsfOverallStar = () => {
   const isHrAdmin = user?.role === 'hr';
   const [filters, setFilters] = useState(DEFAULTS);
   const [applied, setApplied] = useState(DEFAULTS);
+  const [policyRef, setPolicyRef] = useState(null);
+  const [policyVersion, setPolicyVersion] = useState(null);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [sort, setSort] = useState({ key: '', dir: 'asc' });
@@ -50,6 +53,17 @@ const BrsfOverallStar = () => {
         headers: getAuthHeaders(),
       });
       setData(res.data);
+      // the policy reference follows the APPLIED report period, never the report rows
+      try {
+        const ref = await axios.get(`${API}/brsf/policy-reference`, {
+          params: { from_month: f.from, to_month: f.to }, headers: getAuthHeaders(),
+        });
+        setPolicyRef(ref.data);
+        setPolicyVersion((prev) => (ref.data.versions.includes(prev) && prev
+          ? prev : ref.data.default_version));
+      } catch (err) {
+        setPolicyRef(null);
+      }
       if (res.data.skipped_months?.length) {
         toast.info(`${res.data.skipped_months.join(', ')} skipped — Star Rewards are reported for completed months only`);
       }
@@ -263,15 +277,28 @@ const BrsfOverallStar = () => {
         </div>
       </div>
 
-      <div className="card-flat p-5">
-        <p className="text-sm font-semibold text-slate-900 mb-3">Cash Reward Bands</p>
-        <div className="flex flex-wrap gap-2" data-testid="overall-reward-bands">
-          {(data?.reward_bands || []).map((b) => (
-            <Badge key={b.category} variant="outline" className="text-xs bg-slate-50">
-              {b.stars} · {b.category} · {inr(b.cash)}
-            </Badge>
-          ))}
-          <Badge variant="outline" className="text-xs bg-slate-50">≤0 · Unsafe Behavior · ₹0</Badge>
+      <div className="card-flat overflow-hidden p-0" data-testid="star-reward-levels">
+        <div className="flex flex-col gap-3 px-5 pt-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <h3 className="text-lg font-bold text-slate-900">Star Reward Levels</h3>
+            {policyVersion && <PolicyBadge version={policyVersion} />}
+            {policyRef?.periods?.[policyVersion] && (
+              <span className="text-sm text-slate-500">{policyRef.periods[policyVersion].label}</span>
+            )}
+          </div>
+          {policyRef?.versions?.length > 1 && (
+            <PolicySwitch versions={policyRef.versions} value={policyVersion}
+              onChange={setPolicyVersion} />
+          )}
+        </div>
+        {policyRef?.versions?.length > 1 && (
+          <p className="px-5 pt-2 text-sm text-slate-500 sm:px-6">
+            The selected period includes multiple Star Reward policies. Select a policy version to
+            view its applicable reward levels.
+          </p>
+        )}
+        <div className="pt-4">
+          <RewardLevelsTable reference={policyRef?.references?.[policyVersion]} />
         </div>
       </div>
     </div>
