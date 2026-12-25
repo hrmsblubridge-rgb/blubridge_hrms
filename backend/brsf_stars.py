@@ -67,15 +67,28 @@ CRITERIA = [
     ("P07", "Ownership", 1, "manual", "monthly", 4),
 ]
 V2_ONLY_CODES = {"P07"}
+# V2 parent caps (reward months from 2026-10) — V1 caps above are untouched.
+V2_CAPS = {"P01": 6, "P02": 15, "P03": 10, "P04": 20, "P05": 10, "P06": 5, "P07": 4}
 CRITERIA_MAP = {c[0]: c for c in CRITERIA}
+
+
+def _criteria_order(c) -> tuple:
+    """Positive criteria first, then negative; ascending criterion code inside
+    each group (never alphabetical, which would put N before P)."""
+    return (0 if c[2] > 0 else 1, c[0])
 
 
 def criteria_for_month(month: str) -> list:
     """V2-only criteria never appear in a V1 reward month."""
     from brsf_v2 import is_v2
     if is_v2(month):
-        return CRITERIA
-    return [c for c in CRITERIA if c[0] not in V2_ONLY_CODES]
+        # V2 N03 covers emergencies AND late entries; the V1 name is untouched
+        rows = [(c[0], "Frequent Emergencies / Late Entries", *c[2:]) if c[0] == "N03" else c
+                for c in CRITERIA]
+        rows = [(*c[:5], V2_CAPS.get(c[0], c[5])) for c in rows]
+    else:
+        rows = [c for c in CRITERIA if c[0] not in V2_ONLY_CODES]
+    return sorted(rows, key=_criteria_order)
 AUTOMATED_CODES = {c[0] for c in CRITERIA if c[3] == "automated"}
 MANUAL_INSTANCE_CODES = {"N07", "N08"}
 DEFAULT_INSTANCE_STAR = {"N07": -3, "N08": -4}
@@ -411,6 +424,8 @@ def calculate_invalid_leave_star(lv: dict) -> dict:
 
 
 async def compute_system_values(employee: dict, month: str) -> dict:
+    from brsf_v2 import is_v2 as _is_v2_month, research_tier as _research_tier
+    _v2 = _is_v2_month(month)
     """Central automated calculation — the single source of truth."""
     m_start, m_end = _month_bounds(month)
     conf = _parse_iso(employee.get("confirmation_date"))
@@ -480,7 +495,8 @@ async def compute_system_values(employee: dict, month: str) -> dict:
     else:
         p01_note = "All applicable working days attended and no leave taken"
     out["P01"] = {
-        "value": 0 if (breaches or not details) else 2,
+        # V2 awards +6 for full attendance; V1 keeps its +2
+        "value": 0 if (breaches or not details) else (6 if _v2 else 2),
         "children": breaches,
         "note": p01_note,
     }
@@ -505,7 +521,8 @@ async def compute_system_values(employee: dict, month: str) -> dict:
         if eligible:
             total = sum(res_mins.get(_iso(d), 0) for d in eligible)
             avg = total / len(eligible)
-            pos = 1 if avg >= RESEARCH_POSITIVE_MIN else 0
+            # V2: 10:00 → +1, 10:30 → +2, 11:00 → +3 (one tier per week)
+            pos = _research_tier(avg) if _v2 else (1 if avg >= RESEARCH_POSITIVE_MIN else 0)
         else:
             total, avg, pos = 0, 0.0, 0
         if n04_eligible:
@@ -515,7 +532,9 @@ async def compute_system_values(employee: dict, month: str) -> dict:
         else:
             n_total, n_avg, neg = 0, 0.0, 0
 
-        capped = pos_total + pos > CRITERIA_MAP["P05"][5]
+        # V2 raw weekly stars are converted monthly, so the V1 parent cap does
+        # not suppress a week
+        capped = (not _v2) and pos_total + pos > CRITERIA_MAP["P05"][5]
         row = {"week": b["week"], "start": b["start"], "end": b["end"],
                "key": f"week:{b['start']}"}
         pos_children.append({**row, "value": 0 if capped else pos,
@@ -660,6 +679,27 @@ async def compute_system_values(employee: dict, month: str) -> dict:
                           "(one document anywhere in a sequence satisfies it)"}
 
     out["N09"] = await compute_monthly_late_n09(employee["id"], win_start, m_end)
+
+    if _v2:
+        # V2 N03 = qualifying emergency leaves + qualifying late entries; more
+        # than two combined occurrences costs a single -3 and one Unsafe Flag.
+        em_children = out["N03"]["children"]
+        em_count = len({c.get("leave_id") or c.get("key") for c in em_children})
+        late_children = [c for c in out["N09"].get("children") or [] if c.get("counted")]
+        late_count = len({c.get("date") or c.get("key") for c in late_children})
+        combined = em_count + late_count
+        out["N03"] = {
+            "value": -3 if combined > 2 else 0,
+            "children": em_children + [{**c, "value": 0, "source": "late_entry"}
+                                       for c in late_children],
+            "note": (f"{em_count} qualifying emergenc{'y' if em_count == 1 else 'ies'} + "
+                     f"{late_count} qualifying late "
+                     f"entr{'y' if late_count == 1 else 'ies'} = {combined} combined "
+                     f"occurrence{'' if combined == 1 else 's'}. Up to 2 allowed."),
+            "combined_frequency": combined,
+            "emergency_count": em_count,
+            "late_count": late_count,
+        }
     return out
 
 
@@ -690,6 +730,8 @@ def _apply_child_overrides(line: dict) -> Optional[float]:
 def _resolve_final(line: dict) -> float:
     code = line["code"]
     _, _, sign, ctype, _, cap = CRITERIA_MAP[code]
+    if "cap" in line:   # version-aware cap stamped by criteria_for_month()
+        cap = line["cap"]
     aggregate = _apply_child_overrides(line) if ctype == "automated" else None
     line["child_aggregate"] = aggregate
     if line.get("override_value") is not None:

@@ -3585,3 +3585,48 @@ RULE: never run payroll test files that seed employees without verified cleanup
 - 2026-12-12: User configured Render rewrite /api/documents/stream -> backend. documentAccess.js now rewrites stream links to window.location.origin. Removed /documents/__grant frontend usage + setupProxy.js (backend /api/documents/view/* routes remain, unused).
 - 2026-12-12: Employee list sort now server-side across all pages (GET /api/employees sort_by/sort_dir, whitelisted, collation numeric, empties last, tie id); sorting resets to page 1; stale-response guard (empFetchSeq). Files: backend/server.py, frontend/src/pages/Employees.js.
 - 2026-12-12 (fix 2): Employee sort root cause = sort key != displayed value (44 live rows lack custom_employee_id -> UI shows emp_id; names/biometric with stray spaces). Now sorts on trimmed displayed value (custom_employee_id||emp_id). Verified API+UI pages 1..3 globally sorted (local test db), read-only Atlas aggregation OLD ID sort=False NEW=True. Needs backend redeploy on Render.
+
+---
+
+## 2026-12-25 — STAR REWARD V2: CRITICAL CALCULATION CORRECTIONS (COMPLETED, VERIFIED)
+
+Reported from October-2026 screenshots. Scope strictly V2 (reward months >= 2026-10);
+V1 (through 2026-09) untouched. No Excel changes, no production deploy, no live data writes.
+
+### Fixes
+1. **Weekly Research Engagement tiers (P05)** — V2 now uses exact minute arithmetic:
+   `< 10:00 = 0`, `10:00–10:29 = +1`, `10:30–10:59 = +2`, `>= 11:00 = +3`.
+   The reported 13:44 weekly average now yields **+3** (was +1 from V1's 0/1 rule).
+   N04 Short Research (< 09:30 / 570 min) stays independent — no netting/double counting.
+2. **Criteria ordering** — `brsf_stars._criteria_order()` sorts positives first then negatives,
+   by code: P01..P07, N01..N09. P07 Ownership now renders right after P06 on every V2 screen.
+   V1 months keep P01..P06 + N01..N09 (no P07).
+3. **N03 (V2) = combined frequency** — qualifying emergency events + qualifying late entries.
+   `0–2 → 0`, `> 2 → exactly -3` plus **one** Unsafe Flag per month. Independent of N09
+   (late entries > 3 → -1). V2 label: "Frequent Emergencies / Late Entries".
+   Dynamic description, e.g. `0 qualifying emergencies + 3 qualifying late entries =
+   3 combined occurrences. Up to 2 allowed.` V1 N03 keeps the emergency-equivalent-day text.
+4. **Version-aware parent caps (`V2_CAPS`)** — V1 caps were clamping V2 finals (P01 showed
+   +6 system value but +2 final with an "Invalid value" badge). V2 caps: P01 6, P02 15,
+   P03 10, P04 20, P05 10 (payable), P06 5, P07 4. `_resolve_final()` now honours the
+   month-aware cap stamped by `criteria_for_month()`. V1 caps unchanged.
+
+### Verification (isolated DB `hrms_starv2_test`, live Atlas config restored afterwards)
+- New suite `backend/tests/test_v2_policy_corrections.py` — **56/56 PASS**
+  (tier boundary matrix incl. 09:59/10:00/10:29/10:30/10:59/11:00/13:44, four/five/six
+  effective weeks, N03+N09 combination matrix, flag-once, manual-override persistence,
+  criteria ordering V1 vs V2, main-screen vs Variable-Pay consistency).
+- Non-regression: final acceptance API 96/96, calendar/money 60/60, validity/snapshot 22/22,
+  salary import 12/12, V2 leave engine 32/32, six-week/ownership 50/50, phase2 34/34 + 34/34,
+  **V1 regression 13/13**, V2 math suite PASS.
+- Browser (admin, Oct 2026 dummy employees SHOT1/SHOT2): week-5 average 13:44 → System +3 /
+  Final +3; P01 +6 with no "Invalid value" badge; order P01..P07 then N01..N09; N03 -3 with the
+  dynamic combined text; N09 0 at exactly 3 late entries and -1 at 4; Variable Pay Oct 2026
+  scores (3 and 2) match the main screen net stars. Sep 2026 (V1) unchanged.
+
+### Notes / limitations
+- Stored historical rows are never rewritten at read time; existing unfinalized V2 months show
+  corrected values after the normal authorized Auto Calculate / sync.
+- Preview backend now points back at live Atlas (`hrms_blubridge`). The live `admin` password was
+  self-changed by the user on 2026-12-24, so the pinned test password only works in the
+  isolated test DB.

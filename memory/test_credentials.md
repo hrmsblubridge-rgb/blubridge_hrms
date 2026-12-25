@@ -151,3 +151,10 @@ Seeded by `backend/tests/seed_starv2_test.py` + `seed_starv2_phase2.py` + `seed_
   SR005 Flag History (Unsafe Flag escalations), FEB0/FEB1/FEB2 (February 2027 W=4 financial test),
   NOLINE (eligible employee with no star lines).
 - V2 reward months in the test data: 2026-10, 2026-11 (main), 2026-12, 2027-01, 2027-02.
+
+## 2026-12-25 — Star Reward V2 corrections testing
+Isolated DB `hrms_starv2_test` reused (admin `admin` / `HrAdmin@2109`, employee `sr001` / `Employee@2109`).
+Extra dummy employees seeded for the screenshot reproduction: SHOT1 "Screenshot Case" and
+SHOT2 "Four Late Case" (Research Unit, team Screenshot, Oct-2026 data).
+Live Atlas config (`hrms_blubridge`) restored in backend/.env after testing; live `admin`
+password remains the one the user set themselves on 2026-12-24 (pinned value no longer valid there).

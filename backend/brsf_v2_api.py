@@ -121,9 +121,12 @@ def _late_count(lines: dict) -> int:
     return sum(1 for c in (n09.get("system_children") or []) if c.get("counted"))
 
 
-def _emergency_equivalent(lines: dict) -> float:
+def _emergency_count(lines: dict) -> int:
+    """Qualifying emergency CASES (V2 counts events, not equivalent days)."""
     n03 = lines.get("N03") or {}
-    return round(sum(float(c.get("equivalent") or 0) for c in (n03.get("system_children") or [])), 2)
+    return len({c.get("leave_id") or c.get("key")
+                for c in (n03.get("system_children") or [])
+                if c.get("source") != "late_entry"})
 
 
 def _findings_value(line: dict, findings: list) -> tuple:
@@ -172,7 +175,7 @@ def _deductions(lines: dict, findings: Optional[dict] = None) -> dict:
                 weeks += 1
             value = -weeks
         if code == "N03" and line.get("override_value") is None:
-            combined = _emergency_equivalent(lines) + late_dates
+            combined = _emergency_count(lines) + late_dates
             value = -3 if combined > 2 else 0
         magnitude = abs(int(round(value)))
         if magnitude:
