@@ -4123,3 +4123,64 @@ Shared presentation component `components/brsf/RewardLevelsTable.jsx` is used by
 ### Limitation
 The reference percentages are presentation values derived from `RATING_TABLE`; the monetary engine
 keeps its own precise calculation and was not touched.
+
+---
+
+## 2026-12-26 — Policy Acknowledgement: dynamic assignment + employee access-restriction fix
+
+### The reported defect (root cause)
+An employee saw "4 of 4 acknowledged" on the Policies page yet was told "Pending Policy
+Acknowledgements — 2" and lost module access. Two causes, both read-only diagnosed on live:
+1. `_is_policy_visible_to_user` preferred the **department carried on the user account** over the
+   employee master record. Three live accounts had a stale user-doc department, so the Policies
+   page and the acknowledgement gate disagreed → a policy the employee could not see became a
+   requirement they could not clear.
+2. The Star Reward Policy reached every Research Unit employee (interns included), so unconfirmed
+   and non Full-time employees were blocked by a policy that does not apply to them.
+
+### What changed (backend — `server.py`)
+- `_is_policy_visible_to_user` now resolves department, employment type, confirmation date and
+  status from the **employee master record only**; the user-account department is a last resort for
+  accounts with no employee mapping. `policy_compliance.pending_for_user` already delegates here,
+  so listing, policy detail, acknowledgement, pending counts and enforcement share one answer.
+- `_star_policy_eligible` — the canonical `policy_research_star` reaches only an **active, Research
+  Unit, Full-time employee with an actual confirmation date on or before today (IST)**. No
+  configuration can widen it; title matching is never used. (V2's month-start rule stays in the
+  calculation engine.)
+- `_employment_type_matches` — new **Employment Types** audience group. `all` (and every policy
+  saved before the group existed) reaches every type, so department-only assignments are untouched;
+  `selected` is an OR within the group and ANDs with Departments. An employee with no employment
+  type is never swept into a selected-type policy.
+- `PUT /api/policies/{id}` accepts `employment_type_mode` / `applicable_employment_types`, keeps
+  omitted fields untouched, audits the change, and rejects a Star Reward selection that drops the
+  Research Unit or Full-time (400).
+- `GET /api/policies/meta/employment-types` — Employee Management list plus any type already on an
+  employee, so a newly added type is assignable before anyone is on it.
+- `POST /api/policies/{id}/applicability-preview` — read-only; evaluates an unsaved draft audience,
+  returns the count and the matching employees (Confirmation Date only for the Star policy).
+
+### What changed (frontend — `pages/Policies.js`)
+Admin-only **Applicable To** accordion, collapsed by default, showing the saved department summary,
+employment-type summary and live eligible count. Expanded: Departments (All/Selected chips),
+Employment Types (All/Selected chips), the Star Reward note where applicable, the eligible count,
+Preview Employees (read-only modal: Employee ID, Name, Department, Employment Type, Confirmation
+Date for Star) and Save Applicability. The employee Policies page design is unchanged.
+
+### Verification
+- `backend/tests/test_policy_applicability_resolver.py` — **ALL PASS, 49 checks** (isolated DB):
+  stale account department ignored, the 14-case Star eligibility matrix, no configuration widening
+  Star, ordinary policies free of any confirmation rule, employment-type AND/OR semantics, legacy
+  and empty-selection safety, admin list ≡ resolver, draft preview writes nothing, save validation
+  and the 403 for employees.
+- `backend/tests/audit_policy_compliance_live.py` — read-only live audit: **0 employees have a
+  requirement they cannot see**, 7 genuine pending acknowledgements remain company-wide, Star
+  audience 28 employees with 0 failing the mandatory rule.
+- Browser (admin): accordion collapsed by default → "Research Unit · All Employment Types · 28
+  employees", expanded groups, Star note, "28 eligible employees", preview modal with 28 rows.
+  Employee view confirms the accordion is admin-only.
+- No production writes, no deployment. The live `hr` admin password is still the one the user set
+  themselves, so `PUT /api/policies/{id}` was verified in the isolated DB, not over the live API.
+
+### Backlog
+- P1: bulk assignment across policies from Settings → Policy Acknowledgement.
+- P2: a per-employee "why do I see this policy?" explanation for support queries.

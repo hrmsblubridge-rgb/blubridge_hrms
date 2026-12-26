@@ -16866,6 +16866,49 @@ async def _resolve_dept_names(dept_ids: list) -> set:
     return {r.get("name") for r in rows if r.get("name")}
 
 
+STAR_REWARD_POLICY_ID = "policy_research_star"
+STAR_REWARD_POLICY_DEPARTMENT = "Research Unit"
+
+
+def _norm_employment_type(value) -> str:
+    return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
+
+
+def _star_policy_eligible(emp: dict) -> bool:
+    """Star Reward Policy visibility: active, Research Unit, Full-time and confirmed on or
+    before today in the HRMS business timezone. Uses the ACTUAL confirmation date — the V2
+    month-start rule belongs to the Star Reward calculation engine only."""
+    if not emp or emp.get("employee_status") == "Inactive":
+        return False
+    if (emp.get("department") or "") != STAR_REWARD_POLICY_DEPARTMENT:
+        return False
+    if _norm_employment_type(emp.get("employment_type")) != "fulltime":
+        return False
+    raw = emp.get("confirmation_date")
+    if not raw:
+        return False
+    try:
+        confirmed = datetime.fromisoformat(str(raw)[:10]).date()
+    except ValueError:
+        return False
+    return confirmed <= get_ist_now().date()
+
+
+def _employment_type_matches(policy: dict, emp: dict) -> bool:
+    """Employment Type group of the policy audience.
+
+    'all' (and any policy saved before this group existed) reaches every employment type,
+    so existing department-only assignments keep working untouched. 'selected' reaches only
+    the chosen types; an employee with no employment type on record is never swept in.
+    """
+    if (policy.get("employment_type_mode") or "all") != "selected":
+        return True
+    wanted = {_norm_employment_type(t) for t in (policy.get("applicable_employment_types") or []) if t}
+    if not wanted:
+        return False
+    return _norm_employment_type(emp.get("employment_type")) in wanted
+
+
 async def _is_policy_visible_to_user(policy_id: str, current_user: dict, policy: dict = None) -> bool:
     """Decide if a policy is visible to the current user.
 
@@ -16886,44 +16929,67 @@ async def _is_policy_visible_to_user(policy_id: str, current_user: dict, policy:
     if policy is None:
         policy = await db.policies.find_one(
             {"id": policy_id},
-            {"_id": 0, "applicability_mode": 1, "applicable_departments": 1},
+            {"_id": 0, "applicability_mode": 1, "applicable_departments": 1,
+             "employment_type_mode": 1, "applicable_employment_types": 1},
+        ) or {}
+
+    async def _employee_record() -> dict:
+        """The employee master record is the single source of truth for applicability.
+        A department carried on the user account (or supplied by a client) can be stale and
+        must never decide which policies apply, otherwise the Policies page and the
+        acknowledgement gate disagree and a hidden policy becomes an invisible requirement."""
+        emp_id = current_user.get("employee_id")
+        if not emp_id:
+            return {}
+        return await db.employees.find_one(
+            {"id": emp_id, "is_deleted": {"$ne": True}},
+            {"_id": 0, "department": 1, "employment_type": 1, "confirmation_date": 1,
+             "employee_status": 1},
         ) or {}
 
     async def _employee_dept() -> str:
-        dept = current_user.get("department")
-        if dept is not None:
-            return dept
-        emp_id = current_user.get("employee_id")
-        if not emp_id:
-            return None
-        emp = await db.employees.find_one(
-            {"id": emp_id, "is_deleted": {"$ne": True}}, {"_id": 0, "department": 1}
-        )
-        return (emp or {}).get("department")
+        emp = await _employee_record()
+        if emp:
+            return emp.get("department")
+        return current_user.get("department")
+
+    # Star Reward Policy: mandatory eligibility that no assignment configuration can widen —
+    # active + Research Unit + Full-time + an actual confirmation date on or before today (IST).
+    if policy_id == STAR_REWARD_POLICY_ID and current_user.get("employee_id") \
+            and current_user.get("role") not in ALL_ADMIN_ROLES:
+        emp = await _employee_record()
+        if not _star_policy_eligible(emp):
+            return False
 
     mode = policy.get("applicability_mode")
     if mode in ("all", "selected"):
-        if mode == "all":
-            return True
-        # selected
         if current_user.get("role") in ALL_ADMIN_ROLES:
             return True
         if not current_user.get("employee_id"):
-            return False
-        dept_names = await _resolve_dept_names(policy.get("applicable_departments") or [])
-        return (await _employee_dept()) in dept_names
+            return mode == "all"
+        emp = await _employee_record()
+        if mode == "selected":
+            dept_names = await _resolve_dept_names(policy.get("applicable_departments") or [])
+            if (emp.get("department") if emp else current_user.get("department")) not in dept_names:
+                return False
+        # Departments and Employment Types are two groups combined with AND.
+        return _employment_type_matches(policy, emp)
 
     # ---- Fallback: existing hardcoded behavior ----
-    if policy_id in GLOBAL_POLICIES:
-        return True
-    restricted_to = DEPARTMENT_RESTRICTED_POLICIES.get(policy_id)
-    if not restricted_to:
-        return True
     if current_user.get("role") in ALL_ADMIN_ROLES:
         return True
-    if not current_user.get("employee_id"):
+    legacy_ok = True
+    if policy_id not in GLOBAL_POLICIES:
+        restricted_to = DEPARTMENT_RESTRICTED_POLICIES.get(policy_id)
+        if restricted_to:
+            if not current_user.get("employee_id"):
+                return False
+            legacy_ok = (await _employee_dept()) in restricted_to
+    if not legacy_ok:
         return False
-    return (await _employee_dept()) in restricted_to
+    if not current_user.get("employee_id"):
+        return True
+    return _employment_type_matches(policy, await _employee_record())
 
 
 @api_router.get("/policies")
@@ -17012,7 +17078,9 @@ async def update_policy(policy_id: str, data: dict, current_user: dict = Depends
 
     if policy_compliance.enabled():
         # Published content is immutable here — new content goes through draft → publish.
-        data = {k: v for k, v in data.items() if k in ("applicability_mode", "applicable_departments")}
+        data = {k: v for k, v in data.items() if k in (
+            "applicability_mode", "applicable_departments",
+            "employment_type_mode", "applicable_employment_types")}
         if not data:
             raise HTTPException(status_code=400, detail="Use Save Draft / Publish to change policy content")
 
@@ -17026,6 +17094,36 @@ async def update_policy(policy_id: str, data: dict, current_user: dict = Depends
         elif mode == "all":
             data["applicable_departments"] = []
 
+    # Employment Type group. Omitting it leaves the saved restriction untouched.
+    if "employment_type_mode" in data:
+        et_mode = data.get("employment_type_mode")
+        if et_mode not in ("all", "selected", None):
+            raise HTTPException(status_code=400, detail="Invalid employment_type_mode")
+        if et_mode == "selected":
+            types = [str(t) for t in (data.get("applicable_employment_types") or []) if t]
+            if not types:
+                raise HTTPException(status_code=400, detail="Select at least one employment type")
+            data["applicable_employment_types"] = types
+        elif et_mode == "all":
+            data["applicable_employment_types"] = []
+
+    # The Star Reward Policy keeps a mandatory audience that no configuration can widen,
+    # so refuse a selection that would contradict it instead of saving a misleading one.
+    if policy_id == STAR_REWARD_POLICY_ID:
+        merged = {**policy, **data}
+        if merged.get("applicability_mode") == "selected":
+            dept_names = await _resolve_dept_names(merged.get("applicable_departments") or [])
+            if STAR_REWARD_POLICY_DEPARTMENT not in dept_names:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"The Star Reward Policy applies only to {STAR_REWARD_POLICY_DEPARTMENT} — keep it in the selected departments")
+        if merged.get("employment_type_mode") == "selected":
+            wanted = {_norm_employment_type(t) for t in (merged.get("applicable_employment_types") or [])}
+            if "fulltime" not in wanted:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The Star Reward Policy applies only to confirmed Full-time employees — keep Full-time selected")
+
     data["updated_at"] = get_ist_now().isoformat()
     await db.policies.update_one({"id": policy_id}, {"$set": data})
 
@@ -17034,6 +17132,10 @@ async def update_policy(policy_id: str, data: dict, current_user: dict = Depends
         prev_names = sorted(await _resolve_dept_names(policy.get("applicable_departments") or [])) if policy.get("applicability_mode") == "selected" else (policy.get("applicability_mode") or "unconfigured")
         new_names = sorted(await _resolve_dept_names(data.get("applicable_departments") or [])) if data.get("applicability_mode") == "selected" else data.get("applicability_mode")
         await log_audit(current_user["id"], "update_policy_applicability", "policy", policy_id, details=f"Applicability changed from {prev_names} to {new_names}")
+    if "employment_type_mode" in data:
+        prev_t = sorted(policy.get("applicable_employment_types") or []) if policy.get("employment_type_mode") == "selected" else (policy.get("employment_type_mode") or "unconfigured")
+        new_t = sorted(data.get("applicable_employment_types") or []) if data.get("employment_type_mode") == "selected" else data.get("employment_type_mode")
+        await log_audit(current_user["id"], "update_policy_employment_types", "policy", policy_id, details=f"Employment types changed from {prev_t} to {new_t}")
     if policy_compliance.enabled():
         await policy_compliance.bump_epoch()
     return {"message": "Policy updated successfully"}
@@ -17058,17 +17160,20 @@ async def _ensure_policy_ack_indexes() -> None:
         pass
 
 
-async def _eligible_employees_for_policy(policy_id: str) -> list:
+async def _eligible_employees_for_policy(policy_id: str, override: dict = None) -> list:
     """Return the active employees who SHOULD see / acknowledge this policy
     given the existing visibility primitives. Hidden policies → empty list.
     New DB applicability (mode 'all'/'selected') wins when configured.
+    `override` evaluates an unsaved draft audience without touching the policy.
     """
     if policy_id in HIDDEN_POLICIES:
         return []
     base_q: dict = {"is_deleted": {"$ne": True}, "employee_status": {"$ne": "Inactive"}}
-    policy = await db.policies.find_one(
-        {"id": policy_id}, {"_id": 0, "applicability_mode": 1, "applicable_departments": 1}
-    ) or {}
+    policy = override if override is not None else (await db.policies.find_one(
+        {"id": policy_id},
+        {"_id": 0, "applicability_mode": 1, "applicable_departments": 1,
+         "employment_type_mode": 1, "applicable_employment_types": 1},
+    ) or {})
     mode = policy.get("applicability_mode")
     if mode in ("all", "selected"):
         if mode == "selected":
@@ -17081,10 +17186,72 @@ async def _eligible_employees_for_policy(policy_id: str) -> list:
         depts = DEPARTMENT_RESTRICTED_POLICIES.get(policy_id)
         if depts:
             base_q["department"] = {"$in": list(depts)}
-    return await db.employees.find(
+    rows = await db.employees.find(
         base_q,
-        {"_id": 0, "id": 1, "full_name": 1, "department": 1, "team": 1, "designation": 1, "official_email": 1, "custom_employee_id": 1},
+        {"_id": 0, "id": 1, "full_name": 1, "department": 1, "team": 1, "designation": 1,
+         "official_email": 1, "custom_employee_id": 1, "employment_type": 1,
+         "confirmation_date": 1, "employee_status": 1},
     ).sort("full_name", 1).to_list(5000)
+    rows = [e for e in rows if _employment_type_matches(policy, e)]
+    if policy_id == STAR_REWARD_POLICY_ID:
+        rows = [e for e in rows if _star_policy_eligible(e)]
+    return rows
+
+
+@api_router.get("/policies/meta/employment-types")
+async def get_policy_employment_types(current_user: dict = Depends(get_current_user)):
+    """Employment types available for policy assignment — the same Employee Management
+    list, plus any type already present on an employee record, so a newly added type can
+    be assigned before anyone is on it."""
+    if current_user["role"] not in ALL_ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Permission denied")
+    configured = [EmploymentType.FULL_TIME, EmploymentType.PART_TIME,
+                  EmploymentType.CONTRACT, EmploymentType.INTERN]
+    in_use = await db.employees.distinct("employment_type", {"is_deleted": {"$ne": True}})
+    seen = {_norm_employment_type(t) for t in configured}
+    extra = sorted({t for t in in_use if t and _norm_employment_type(t) not in seen})
+    return configured + extra
+
+
+@api_router.post("/policies/{policy_id}/applicability-preview")
+async def preview_policy_applicability(policy_id: str, body: dict = Body(default={}),
+                                       current_user: dict = Depends(get_current_user)):
+    """Read-only preview of who an audience reaches. Accepts an unsaved draft audience and
+    never writes to the policy, to acknowledgements or to access restrictions."""
+    if current_user["role"] not in ALL_ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Permission denied")
+    policy = await db.policies.find_one({"id": policy_id}, {"_id": 0, "name": 1})
+    if not policy:
+        raise HTTPException(status_code=404, detail="Policy not found")
+    override = None
+    if any(k in body for k in ("applicability_mode", "employment_type_mode")):
+        override = {
+            "applicability_mode": body.get("applicability_mode"),
+            "applicable_departments": body.get("applicable_departments") or [],
+            "employment_type_mode": body.get("employment_type_mode") or "all",
+            "applicable_employment_types": body.get("applicable_employment_types") or [],
+        }
+    rows = await _eligible_employees_for_policy(policy_id, override=override)
+    search = (body.get("search") or "").strip().lower()
+    if search:
+        rows = [e for e in rows if search in (e.get("full_name") or "").lower()
+                or search in (e.get("custom_employee_id") or "").lower()]
+    limit = min(int(body.get("limit") or 50), 500)
+    offset = max(int(body.get("offset") or 0), 0)
+    is_star = policy_id == STAR_REWARD_POLICY_ID
+    return {
+        "policy_id": policy_id,
+        "count": len(rows),
+        "star_policy": is_star,
+        "employees": [{
+            "id": e.get("id"),
+            "employee_id": e.get("custom_employee_id") or e.get("id"),
+            "full_name": e.get("full_name"),
+            "department": e.get("department"),
+            "employment_type": e.get("employment_type"),
+            **({"confirmation_date": e.get("confirmation_date")} if is_star else {}),
+        } for e in rows[offset:offset + limit]],
+    }
 
 
 @api_router.post("/policies/{policy_id}/acknowledge")

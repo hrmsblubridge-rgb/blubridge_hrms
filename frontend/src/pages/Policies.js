@@ -9,8 +9,9 @@ import { Checkbox } from '../components/ui/checkbox';
 import { formatDate } from '../lib/dateFormat';
 import {
   FileText, Loader2, BookOpen, Calendar, Users, Building2,
-  Laptop, FlaskConical, ShieldCheck, Sparkles, Check, CheckCircle2, Clock, Eye,
+  Laptop, FlaskConical, ShieldCheck, Sparkles, Check, CheckCircle2, Clock, Eye, ChevronDown,
 } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { PendingPolicyPanel } from '../components/policy/PendingPolicyPanel';
 import { PolicyVersionPanel } from '../components/policy/PolicyVersionPanel';
 
@@ -337,67 +338,216 @@ const PolicyDocument = ({ policy, onAcknowledge, onViewed, isEmployee, requireVi
   );
 };
 
-const AdminApplicabilityEditor = ({ policy, departments, onSave }) => {
+const STAR_POLICY_ID = 'policy_research_star';
+
+const ChipToggle = ({ on, label, onClick, testId }) => (
+  <button type="button" onClick={onClick} data-testid={testId}
+    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors ${on ? 'bg-[#0b1f3b] text-white border-[#0b1f3b]' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'}`}>
+    {on && <Check className="w-3 h-3" />} {label}
+  </button>
+);
+
+const ModeRadios = ({ name, mode, setMode, allLabel, selectedLabel, idBase }) => (
+  <div className="flex items-center gap-3 text-[13px]">
+    <label className="flex items-center gap-1.5 cursor-pointer">
+      <input type="radio" name={name} checked={mode === 'all'} onChange={() => setMode('all')} data-testid={`${idBase}-all`} />
+      {allLabel}
+    </label>
+    <label className="flex items-center gap-1.5 cursor-pointer">
+      <input type="radio" name={name} checked={mode === 'selected'} onChange={() => setMode('selected')} data-testid={`${idBase}-selected`} />
+      {selectedLabel}
+    </label>
+  </div>
+);
+
+const AdminApplicabilityEditor = ({ policy, departments, employmentTypes, token, onSave }) => {
   const configured = policy.applicability_mode === 'all' || policy.applicability_mode === 'selected';
+  const savedTypeMode = policy.employment_type_mode || 'all';
+  const [open, setOpen] = useState(false);
   const [mode, setMode] = useState(policy.applicability_mode || 'all');
   const [selected, setSelected] = useState(policy.applicable_departments || []);
+  const [typeMode, setTypeMode] = useState(savedTypeMode);
+  const [types, setTypes] = useState(policy.applicable_employment_types || []);
   const [saving, setSaving] = useState(false);
+  const [count, setCount] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const isStar = policy.id === STAR_POLICY_ID;
 
   useEffect(() => {
     setMode(policy.applicability_mode || 'all');
     setSelected(policy.applicable_departments || []);
-  }, [policy.applicability_mode, policy.applicable_departments]);
+    setTypeMode(policy.employment_type_mode || 'all');
+    setTypes(policy.applicable_employment_types || []);
+  }, [policy.applicability_mode, policy.applicable_departments, policy.employment_type_mode, policy.applicable_employment_types]);
 
-  const toggleDept = (id) => setSelected((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  const draft = useMemo(() => ({
+    applicability_mode: mode,
+    applicable_departments: mode === 'selected' ? selected : [],
+    employment_type_mode: typeMode,
+    applicable_employment_types: typeMode === 'selected' ? types : [],
+  }), [mode, selected, typeMode, types]);
+
+  const fetchPreview = async (body) => {
+    const { data } = await axios.post(`${API}/policies/${policy.id}/applicability-preview`, body,
+      { headers: { Authorization: `Bearer ${token}` } });
+    return data;
+  };
+
+  // Eligible count follows the audience currently shown in the accordion.
+  useEffect(() => {
+    let active = true;
+    const t = setTimeout(() => {
+      fetchPreview(draft).then((d) => { if (active) setCount(d.count); }).catch(() => { if (active) setCount(null); });
+    }, 250);
+    return () => { active = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, policy.id]);
+
+  const deptName = (id) => departments.find((d) => d.id === id)?.name || id;
+  const savedDeptSummary = !configured ? 'Not configured'
+    : policy.applicability_mode === 'all' ? 'All Departments'
+    : (policy.applicable_departments || []).map(deptName).join(', ') || 'None selected';
+  const savedTypeSummary = savedTypeMode === 'all' ? 'All Employment Types'
+    : (policy.applicable_employment_types || []).join(', ') || 'None selected';
+
+  const sameList = (a, b) => JSON.stringify([...(a || [])].sort()) === JSON.stringify([...(b || [])].sort());
   const dirty = mode !== (policy.applicability_mode || 'all')
-    || JSON.stringify([...selected].sort()) !== JSON.stringify([...(policy.applicable_departments || [])].sort());
+    || !sameList(selected, policy.applicable_departments)
+    || typeMode !== savedTypeMode
+    || !sameList(types, policy.applicable_employment_types);
 
   const save = async () => {
     if (mode === 'selected' && selected.length === 0) { toast.error('Select at least one department'); return; }
+    if (typeMode === 'selected' && types.length === 0) { toast.error('Select at least one employment type'); return; }
     setSaving(true);
-    await onSave(policy.id, mode, selected);
+    await onSave(policy.id, draft);
     setSaving(false);
   };
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-4" data-testid={`policy-applicability-${policy.id}`}>
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-700">
-          <Building2 className="w-4 h-4 text-slate-400" /> Applicable To
-          {!configured && <span className="text-[11px] font-normal text-amber-600 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">Not configured · visible per current rules</span>}
+    <div className="bg-white rounded-xl border border-slate-200 shadow-[0_1px_2px_rgba(0,0,0,0.04)]" data-testid={`policy-applicability-${policy.id}`}>
+      <button type="button" onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left"
+        data-testid={`policy-app-toggle-${policy.id}`}>
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-700">
+            <Building2 className="w-4 h-4 text-slate-400" /> Applicable To
+            {!configured && <span className="text-[11px] font-normal text-amber-600 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">Not configured · visible per current rules</span>}
+          </div>
+          <p className="text-[12px] text-slate-500 mt-1 truncate" data-testid={`policy-app-summary-${policy.id}`}>
+            {savedDeptSummary} · {savedTypeSummary}
+            {count !== null && <span className="text-slate-400"> · {count} employee{count === 1 ? '' : 's'}</span>}
+          </p>
         </div>
-        <div className="flex items-center gap-3 text-[13px]">
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input type="radio" name={`app-${policy.id}`} checked={mode === 'all'} onChange={() => setMode('all')} data-testid={`policy-app-all-${policy.id}`} />
-            All Departments
-          </label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input type="radio" name={`app-${policy.id}`} checked={mode === 'selected'} onChange={() => setMode('selected')} data-testid={`policy-app-selected-${policy.id}`} />
-            Selected Departments
-          </label>
-        </div>
-      </div>
-      {mode === 'selected' && (
-        <div className="mt-3 flex flex-wrap gap-2" data-testid={`policy-app-depts-${policy.id}`}>
-          {departments.length === 0 ? (
-            <span className="text-[12px] text-slate-400">Loading departments…</span>
-          ) : departments.map((d) => {
-            const on = selected.includes(d.id);
-            return (
-              <button key={d.id} type="button" onClick={() => toggleDept(d.id)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors ${on ? 'bg-[#0b1f3b] text-white border-[#0b1f3b]' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'}`}
-                data-testid={`policy-app-dept-${policy.id}-${d.id}`}>
-                {on && <Check className="w-3 h-3" />} {d.name}
-              </button>
-            );
-          })}
+        <ChevronDown className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+
+      {open && (
+        <div className="px-4 pb-4 border-t border-slate-100 pt-3 space-y-4" data-testid={`policy-app-body-${policy.id}`}>
+          <div>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <span className="text-[12.5px] font-semibold text-slate-600">Departments</span>
+              <ModeRadios name={`app-${policy.id}`} mode={mode} setMode={setMode}
+                allLabel="All Departments" selectedLabel="Selected Departments"
+                idBase={`policy-app-${policy.id}`} />
+            </div>
+            {mode === 'selected' && (
+              <div className="mt-2.5 flex flex-wrap gap-2" data-testid={`policy-app-depts-${policy.id}`}>
+                {departments.length === 0 ? <span className="text-[12px] text-slate-400">Loading departments…</span>
+                  : departments.map((d) => (
+                    <ChipToggle key={d.id} label={d.name} on={selected.includes(d.id)}
+                      onClick={() => setSelected((p) => p.includes(d.id) ? p.filter((x) => x !== d.id) : [...p, d.id])}
+                      testId={`policy-app-dept-${policy.id}-${d.id}`} />
+                  ))}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <span className="text-[12.5px] font-semibold text-slate-600">Employment Types</span>
+              <ModeRadios name={`apptype-${policy.id}`} mode={typeMode} setMode={setTypeMode}
+                allLabel="All Employment Types" selectedLabel="Selected Employment Types"
+                idBase={`policy-app-type-${policy.id}`} />
+            </div>
+            {typeMode === 'selected' && (
+              <div className="mt-2.5 flex flex-wrap gap-2" data-testid={`policy-app-types-${policy.id}`}>
+                {employmentTypes.length === 0 ? <span className="text-[12px] text-slate-400">Loading employment types…</span>
+                  : employmentTypes.map((t) => (
+                    <ChipToggle key={t} label={t} on={types.includes(t)}
+                      onClick={() => setTypes((p) => p.includes(t) ? p.filter((x) => x !== t) : [...p, t])}
+                      testId={`policy-app-type-${policy.id}-${t}`} />
+                  ))}
+              </div>
+            )}
+          </div>
+
+          {isStar && (
+            <p className="text-[12px] text-violet-700 bg-violet-50 border border-violet-200 rounded-lg px-3 py-2" data-testid={`policy-app-star-note-${policy.id}`}>
+              The Star Reward Policy always requires an active, confirmed Full-time employee in the
+              Research Unit. This assignment can narrow that audience further, never widen it.
+            </p>
+          )}
+
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <span className="text-[12.5px] text-slate-600" data-testid={`policy-app-count-${policy.id}`}>
+              {count === null ? 'Calculating eligible employees…' : `${count} eligible employee${count === 1 ? '' : 's'}`}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" className="h-8 rounded-lg"
+                onClick={async () => {
+                  try { setPreview(await fetchPreview({ ...draft, limit: 500 })); }
+                  catch { toast.error('Failed to load preview'); }
+                }}
+                data-testid={`policy-app-preview-${policy.id}`}>
+                <Eye className="w-3.5 h-3.5 mr-1.5" /> Preview Employees
+              </Button>
+              <Button size="sm" onClick={save} disabled={!dirty || saving}
+                className="h-8 rounded-lg bg-[#0b1f3b] hover:bg-[#0b1f3b]/90" data-testid={`policy-app-save-${policy.id}`}>
+                {saving ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null} Save Applicability
+              </Button>
+            </div>
+          </div>
         </div>
       )}
-      <div className="mt-3 flex justify-end">
-        <Button size="sm" onClick={save} disabled={!dirty || saving} className="h-8 rounded-lg bg-[#0b1f3b] hover:bg-[#0b1f3b]/90" data-testid={`policy-app-save-${policy.id}`}>
-          {saving ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : null} Save Applicability
-        </Button>
-      </div>
+
+      <Dialog open={!!preview} onOpenChange={(v) => !v && setPreview(null)}>
+        <DialogContent className="max-w-2xl" data-testid={`policy-app-preview-modal-${policy.id}`}>
+          <DialogHeader>
+            <DialogTitle className="text-base">Eligible Employees — {policy.name}</DialogTitle>
+          </DialogHeader>
+          <p className="text-[12px] text-slate-500 -mt-2">
+            {preview?.count || 0} employee{preview?.count === 1 ? '' : 's'} match this audience. Preview only — nothing is saved.
+          </p>
+          <div className="max-h-[55vh] overflow-auto rounded-lg border border-slate-200">
+            <table className="w-full text-[12.5px]">
+              <thead className="bg-slate-50 text-slate-500 sticky top-0">
+                <tr>
+                  <th className="text-left px-3 py-2 font-semibold">Employee ID</th>
+                  <th className="text-left px-3 py-2 font-semibold">Name</th>
+                  <th className="text-left px-3 py-2 font-semibold">Department</th>
+                  <th className="text-left px-3 py-2 font-semibold">Employment Type</th>
+                  {preview?.star_policy && <th className="text-left px-3 py-2 font-semibold">Confirmation Date</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {(preview?.employees || []).map((e) => (
+                  <tr key={e.id} className="border-t border-slate-100" data-testid={`policy-app-preview-row-${e.id}`}>
+                    <td className="px-3 py-2 text-slate-500">{e.employee_id}</td>
+                    <td className="px-3 py-2 text-slate-800">{e.full_name}</td>
+                    <td className="px-3 py-2 text-slate-600">{e.department || '—'}</td>
+                    <td className="px-3 py-2 text-slate-600">{e.employment_type || '—'}</td>
+                    {preview?.star_policy && <td className="px-3 py-2 text-slate-600">{e.confirmation_date ? formatDate(e.confirmation_date) : '—'}</td>}
+                  </tr>
+                ))}
+                {preview && preview.employees.length === 0 && (
+                  <tr><td colSpan={5} className="px-3 py-6 text-center text-slate-400">No employees match this audience.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
@@ -417,16 +567,14 @@ const Policies = () => {
   const isEmployee = !!user?.employee_id;
   const isAdmin = ['hr', 'system_admin', 'office_admin'].includes(user?.role);
   const [departments, setDepartments] = useState([]);
+  const [employmentTypes, setEmploymentTypes] = useState([]);
 
-  const saveApplicability = async (policyId, mode, deptIds) => {
+  const saveApplicability = async (policyId, payload) => {
     try {
-      const applicable_departments = mode === 'selected' ? deptIds : [];
-      await axios.put(`${API}/policies/${policyId}`,
-        { applicability_mode: mode, applicable_departments },
+      await axios.put(`${API}/policies/${policyId}`, payload,
         { headers: { Authorization: `Bearer ${token}` } });
-      setPolicies((prev) => prev.map((p) => p.id === policyId
-        ? { ...p, applicability_mode: mode, applicable_departments }
-        : p));
+      setPolicies((prev) => prev.map((p) => p.id === policyId ? { ...p, ...payload } : p));
+      refreshPolicyStatus?.();
       toast.success('Applicability updated');
     } catch (err) {
       toast.error(err.response?.data?.detail || 'Failed to update applicability');
@@ -462,6 +610,9 @@ const Policies = () => {
     if (!isAdmin) return;
     axios.get(`${API}/departments`, { headers: { Authorization: `Bearer ${token}` } })
       .then(({ data }) => setDepartments((data || []).map((d) => ({ id: d.id, name: d.name }))))
+      .catch(() => {});
+    axios.get(`${API}/policies/meta/employment-types`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(({ data }) => setEmploymentTypes(data || []))
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, isAdmin]);
@@ -665,7 +816,8 @@ const Policies = () => {
             policies.map((p) => (
               <div key={p.id} className="space-y-3">
                 {isAdmin && (
-                  <AdminApplicabilityEditor policy={p} departments={departments} onSave={saveApplicability} />
+                  <AdminApplicabilityEditor policy={p} departments={departments}
+                    employmentTypes={employmentTypes} token={token} onSave={saveApplicability} />
                 )}
                 {isAdmin && enforcement && (
                   <PolicyVersionPanel policy={p} canEdit={isHR} onPublished={fetchPolicies} SectionPreview={SectionBlock} />
