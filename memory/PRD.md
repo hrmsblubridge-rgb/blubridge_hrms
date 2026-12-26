@@ -4184,3 +4184,58 @@ Date for Star) and Save Applicability. The employee Policies page design is unch
 ### Backlog
 - P1: bulk assignment across policies from Settings → Policy Acknowledgement.
 - P2: a per-employee "why do I see this policy?" explanation for support queries.
+
+---
+
+## 2026-12-26 — Paid Leave Management: periods, corrections, freeze, supplemental credits, expiry
+
+### Backend
+- **New module `backend/paid_leave_v2.py`** mounted as a factory router from `server.py`
+  (`/api/admin/paid-leave/*`). The old `generate` / `export` / `import` handlers and
+  `_parse_paid_leave_sheet` were removed from `server.py`; `status` and `history` stay.
+- **Collections added (additive):** `paid_leave_periods` (state machine: not_generated →
+  generating → open → frozen, generation summary, freeze, corrections), `paid_leave_awards`
+  (UNIQUE on employee_id+year+month+kind — the database, not application logic, enforces one
+  standard credit per employee-month across the main run and the supplemental action),
+  `paid_leave_exports` (server-issued reference + financial revision), `paid_leave_receipts`
+  (import receipts → identical replay is a no-op), `paid_leave_expiry`. The running balance
+  stays on `employees.available_paid_leave`; `paid_leave_history` remains the ledger.
+- **Endpoints:** `GET /period`, `GET /newly-confirmed`, `POST /generate`,
+  `POST /credit-newly-confirmed`, `POST /freeze`, `GET /report` (monthly + annual),
+  `GET /export` (ONE download: correction workbook when open, read-only report when frozen or
+  annual), `POST /import/preview`, `POST /import/confirm`.
+- **Corrections** are target balances applied as audited deltas (2 → 3 records +1), repeatable
+  until Freeze, validated whole-file first, rejected when stale against the period revision,
+  and refused for report workbooks, tampered protected cells, duplicates, blanks, formulas and
+  non-half-day units.
+- **Calendar-year expiry** (`ensure_year_boundary`, hooked into `_get_paid_balance`): posted on
+  the first balance touch in the new year, idempotent, zeroes only positive entitlement and
+  preserves a negative advance commitment. December history keeps its closing-before-expiry.
+- **Advance leave fix:** a half-day advance can now be completed with the remaining 0.5 on a
+  DIFFERENT date (the old `available == 0` check blocked it); same-date halves, full+half,
+  three halves, current-month dates and two-months-ahead remain refused.
+- **Legacy safety:** a month finalized by the old flow reports as generated/open and its
+  ledger-credited employees are never offered a second credit (live December went from "31
+  awaiting credit" to the correct 4).
+
+### Frontend
+- `components/PaidLeaveManagement.js` rewritten: Year + Month (incl. All months) + search,
+  state badge with per-action disabled reasons, Generate (with credited / already credited /
+  ineligible / failed breakdown), ONE Download Excel, Upload Corrections (preview + required
+  reason), Credit Newly Confirmed with count and review table, Freeze Month with review dialog,
+  History, sortable paginated monthly/annual report and a per-employee transaction drill-down.
+- `pages/EmployeeLeave.js`: the advance hint now shows target month, remaining allowance and
+  the requested amount.
+
+### Verification (isolated DB `hrms_paidleave_test`, synthetic data, controllable clock)
+- `backend/tests/test_paid_leave_management.py` — **ALL PASS, 80 checks** (scenarios 1-27).
+- `backend/tests/migrate_paid_leave_periods.py` — dry run on live (read only): 5 legacy months,
+  148 award rows to backfill; `--apply` rehearsed on the isolated DB and repeat-safe.
+- Browser (isolated): generate → open, correction preview/apply, supplemental credit after
+  Freeze, frozen state with locked actions, annual view, employee view at −0.5.
+- Live restored afterwards and verified read-only: 175 employees, 302 ledger rows unchanged,
+  0 period/award/expiry rows and no test users written to production. No deployment.
+
+### Backlog
+- P1: execute the migration (periods + award backfill) on production under a separate approval.
+- P2: pre-existing 180px horizontal overflow on the Leave page at 390px (outside this scope).

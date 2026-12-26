@@ -1,0 +1,894 @@
+"""Paid Leave Management — monthly period lifecycle, credit uniqueness, repeatable
+corrections, freeze, supplemental credits, calendar-year expiry and reporting.
+
+Mounted as a factory router (see server.py) so the existing leave/payroll engines
+stay untouched. Collections added (all additive):
+
+  paid_leave_periods   — one doc per (year, month): state, generation summary, freeze
+  paid_leave_awards    — one doc per (employee_id, year, month, kind='standard');
+                         a unique index is what guarantees "one credit per month"
+  paid_leave_exports   — server-issued export manifests (reference + revision)
+  paid_leave_receipts  — import receipts, so an identical replay is a no-op
+
+The running balance stays on employees.available_paid_leave and every change keeps
+flowing through the existing paid_leave_history ledger.
+"""
+from __future__ import annotations
+
+import calendar
+import hashlib
+import io
+import uuid
+from datetime import date, datetime
+from typing import Optional
+
+import openpyxl
+from fastapi import APIRouter, Body, Depends, File as FastAPIFile, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
+
+NOT_GENERATED = "not_generated"
+GENERATING = "generating"
+OPEN = "open"
+FROZEN = "frozen"
+
+STATE_LABEL = {
+    NOT_GENERATED: "Not generated",
+    GENERATING: "Generating",
+    OPEN: "Generated — Open for Corrections",
+    FROZEN: "Corrections frozen",
+}
+
+FROZEN_MESSAGE = ("Corrections frozen — monthly generation and correction uploads are locked. "
+                  "Newly confirmed eligible employees may still receive their standard monthly "
+                  "credit. Normal leave processing continues.")
+
+STANDARD_CREDIT = 1.0
+CREDIT_ACTIONS = ("MONTHLY_GENERATION", "SUPPLEMENTAL_CREDIT")
+RETURN_ACTIONS = ("PAID_LEAVE_REJECTED", "PAID_LEAVE_CANCELLED", "PAID_LEAVE_RELEASED")
+RESERVE_ACTIONS = ("PAID_LEAVE_RESERVED", "PAID_LEAVE_ADVANCE_RESERVED")
+
+EXPORT_HEADERS = ["Employee ID", "Employee Name", "Department", "Team", "Year", "Month",
+                  "Opening Balance", "Standard Credit", "Supplemental Credit", "Corrections",
+                  "Used (Approved)", "Reserved (Pending)", "Available Paid Leave"]
+EDITABLE_COL = len(EXPORT_HEADERS)  # last column — the only editable one
+
+D: dict = {}  # injected dependencies
+
+
+def _db():
+    return D["db"]
+
+
+def _now():
+    return D["get_ist_now"]()
+
+
+def _today() -> date:
+    return _now().date()
+
+
+def _month_label(y: int, m: int) -> str:
+    return f"{calendar.month_name[int(m)]} {int(y)}"
+
+
+def _month_last_day(y: int, m: int) -> date:
+    return date(int(y), int(m), calendar.monthrange(int(y), int(m))[1])
+
+
+def _round(v) -> float:
+    return round(float(v or 0.0), 1)
+
+
+def _check_month(y: int, m: int):
+    if not (1 <= int(m) <= 12):
+        raise HTTPException(status_code=400, detail="Invalid month")
+    if not (2000 <= int(y) <= 2100):
+        raise HTTPException(status_code=400, detail="Invalid year")
+
+
+# --------------------------------------------------------------------------
+# Eligibility for a given entitlement month
+# --------------------------------------------------------------------------
+async def eligible_employees(y: int, m: int) -> tuple[list, list]:
+    """(eligible, ineligible_with_reason) for the given entitlement month.
+
+    The confirmation date is measured against the earlier of today and the month's
+    last day, so a future confirmation never qualifies early and a past month is
+    evaluated as it stood then.
+    """
+    ref = min(_today(), _month_last_day(y, m))
+    rows = await _db().employees.find({"is_deleted": {"$ne": True}}, {"_id": 0}).to_list(5000)
+    ok_rows, bad_rows = [], []
+    for e in rows:
+        if (e.get("employee_status") or "") != D["ACTIVE_STATUS"]:
+            bad_rows.append((e, "Employee is not Active"))
+            continue
+        ok, reason = D["is_confirmed_fulltime"](e, ref)
+        (ok_rows if ok else bad_rows).append(e if ok else (e, reason))
+    return ok_rows, bad_rows
+
+
+async def _awarded_ids(y: int, m: int) -> set:
+    rows = await _db().paid_leave_awards.find(
+        {"year": int(y), "month": int(m), "kind": "standard"}, {"_id": 0, "employee_id": 1}).to_list(10000)
+    ids = {r["employee_id"] for r in rows}
+    period = await get_period(y, m)
+    if period.get("legacy"):
+        # A month credited by the legacy flow has no award rows. Its ledger is the
+        # record of who was credited, so the supplemental action can never re-credit
+        # an employee the legacy run already paid.
+        legacy_rows = await _db().paid_leave_history.find(
+            {"year": int(y), "month": int(m),
+             "action_type": {"$in": ["MONTHLY_GENERATION", "IMPORT", "SUPPLEMENTAL_CREDIT"]}},
+            {"_id": 0, "employee_id": 1}).to_list(20000)
+        ids |= {r["employee_id"] for r in legacy_rows}
+    return ids
+
+
+async def missing_credit_employees(y: int, m: int) -> list:
+    eligible, _ = await eligible_employees(y, m)
+    awarded = await _awarded_ids(y, m)
+    return [e for e in eligible if e["id"] not in awarded]
+
+
+# --------------------------------------------------------------------------
+# Period state
+# --------------------------------------------------------------------------
+async def get_period(y: int, m: int) -> dict:
+    doc = await _db().paid_leave_periods.find_one({"year": int(y), "month": int(m)}, {"_id": 0})
+    if doc:
+        return doc
+    # Legacy months finalized by the old Generate/Import flow are reported as
+    # generated-and-open so they can be reviewed and corrected (never re-credited).
+    legacy = await _db().paid_leave_generation.find_one({"year": int(y), "month": int(m)}, {"_id": 0})
+    if legacy:
+        return {"year": int(y), "month": int(m), "state": OPEN, "legacy": True,
+                "generation": {"status": "completed", "credited": legacy.get("count"),
+                               "method": legacy.get("method"),
+                               "performed_by_name": legacy.get("performed_by_name"),
+                               "completed_at": legacy.get("created_at")}}
+    return {"year": int(y), "month": int(m), "state": NOT_GENERATED}
+
+
+async def _period_revision(y: int, m: int) -> int:
+    """Monotonic counter covering every financial event recorded for the period:
+    credits, supplemental credits, corrections, reservations, returns and freeze.
+    Reservations and returns carry no period stamp, so they are matched on the
+    date they were recorded."""
+    start = f"{int(y):04d}-{int(m):02d}-01"
+    nxt = (int(y) + 1, 1) if int(m) == 12 else (int(y), int(m) + 1)
+    end = f"{nxt[0]:04d}-{nxt[1]:02d}-01"
+    ledger = await _db().paid_leave_history.count_documents({"$or": [
+        {"year": int(y), "month": int(m)},
+        {"year": None, "changed_at": {"$gte": start, "$lt": end}},
+        {"year": {"$exists": False}, "changed_at": {"$gte": start, "$lt": end}},
+    ]})
+    awards = await _db().paid_leave_awards.count_documents({"year": int(y), "month": int(m)})
+    period = await get_period(y, m)
+    bumps = len(period.get("corrections") or []) + (1 if period.get("freeze") else 0)
+    return int(ledger + awards + bumps)
+
+
+async def _set_period(y: int, m: int, changes: dict, push: dict = None):
+    update = {"$set": {**changes, "year": int(y), "month": int(m),
+                       "updated_at": _now().isoformat()}}
+    if push:
+        update["$push"] = push
+    await _db().paid_leave_periods.update_one({"year": int(y), "month": int(m)}, update, upsert=True)
+
+
+def _action_flags(period: dict, y: int, m: int, missing: int) -> dict:
+    state = period.get("state", NOT_GENERATED)
+    today = _today()
+    future = (int(y), int(m)) > (today.year, today.month)
+    flags = {
+        "can_generate": state == NOT_GENERATED and not future,
+        "can_import": state == OPEN,
+        "can_freeze": state == OPEN,
+        "can_credit_new": state in (OPEN, FROZEN) and missing > 0,
+        "can_export": True,
+    }
+    reasons = {}
+    if future:
+        reasons["can_generate"] = f"{_month_label(y, m)} has not started yet."
+    elif state == GENERATING:
+        reasons["can_generate"] = "A generation run is still in progress for this month."
+        reasons["can_freeze"] = "Freeze is blocked while a generation run is unresolved."
+        reasons["can_import"] = "Corrections are blocked while a generation run is unresolved."
+    elif state == OPEN:
+        reasons["can_generate"] = f"Paid leave has already been generated for {_month_label(y, m)}."
+    elif state == FROZEN:
+        reasons["can_generate"] = f"{_month_label(y, m)} is frozen."
+        reasons["can_import"] = FROZEN_MESSAGE
+        reasons["can_freeze"] = f"{_month_label(y, m)} is already frozen."
+    else:
+        reasons["can_import"] = "Run the monthly generation before uploading corrections."
+        reasons["can_freeze"] = "Run the monthly generation before freezing the month."
+    if not flags["can_credit_new"] and state in (OPEN, FROZEN):
+        reasons["can_credit_new"] = "No newly confirmed employee is awaiting this month's credit."
+    elif not flags["can_credit_new"]:
+        reasons["can_credit_new"] = "Run the monthly generation first."
+    flags["reasons"] = reasons
+    return flags
+
+
+# --------------------------------------------------------------------------
+# Calendar-year expiry (idempotent, calendar driven — never admin driven)
+# --------------------------------------------------------------------------
+async def ensure_year_boundary(employee_id: str, emp: dict = None) -> Optional[dict]:
+    """Expire unused POSITIVE entitlement left from an earlier calendar year.
+
+    Runs on the first balance read of the new year for that employee, so expiry
+    never waits for an admin action. Negative balances (an advance already
+    committed against a new-year month) are preserved. Idempotent: the posted
+    year is recorded on the employee and the expiry row is keyed per year.
+    """
+    year = _today().year
+    emp = emp or await _db().employees.find_one(
+        {"id": employee_id}, {"_id": 0, "id": 1, "full_name": 1, "available_paid_leave": 1,
+                              "paid_leave_expiry_year": 1})
+    if not emp:
+        return None
+    marker = emp.get("paid_leave_expiry_year")
+    if marker is not None and int(marker or 0) >= year:
+        return None
+    if marker is None:
+        # First touch: only a balance that demonstrably predates this calendar year
+        # may expire. Otherwise record the opening snapshot year and expire nothing,
+        # so an existing balance is never wiped by simply enabling this check.
+        last = await _db().paid_leave_history.find_one(
+            {"employee_id": employee_id}, {"_id": 0, "changed_at": 1},
+            sort=[("changed_at", -1)])
+        last_year = int(str((last or {}).get("changed_at") or "")[:4] or year)
+        if last_year >= year:
+            await _db().employees.update_one(
+                {"id": employee_id}, {"$set": {"paid_leave_expiry_year": year}})
+            return None
+    balance = _round(emp.get("available_paid_leave"))
+    expired = balance if balance > 0 else 0.0
+    updated = await _db().employees.find_one_and_update(
+        {"id": employee_id, "paid_leave_expiry_year": marker},
+        {"$set": {"paid_leave_expiry_year": year,
+                  **({"available_paid_leave": 0.0} if expired > 0 else {})}},
+    )
+    if not updated:
+        return None  # another request posted it first
+    if expired > 0:
+        await D["write_history"](employee_id, emp.get("full_name"), balance, 0.0, "EXPIRY", None,
+                                 month=12, year=year - 1,
+                                 note=f"Unused paid leave expired on 31 December {year - 1}")
+        await _db().paid_leave_expiry.update_one(
+            {"id": f"{employee_id}-{year - 1}"},
+            {"$setOnInsert": {"id": f"{employee_id}-{year - 1}", "employee_id": employee_id,
+                              "year": year - 1, "expired": expired,
+                              "posted_at": _now().isoformat()}},
+            upsert=True)
+    return {"expired": expired, "year": year - 1}
+
+
+# --------------------------------------------------------------------------
+# Ledger-driven reporting
+# --------------------------------------------------------------------------
+def _period_of(row: dict) -> tuple[int, int]:
+    """Accounting period of a ledger row: its stamped period, else the recorded date."""
+    y, m = row.get("period_year") or row.get("year"), row.get("period_month") or row.get("month")
+    if y and m:
+        return int(y), int(m)
+    when = str(row.get("changed_at") or "")[:10]
+    try:
+        d = datetime.strptime(when, "%Y-%m-%d").date()
+        return d.year, d.month
+    except ValueError:
+        return 0, 0
+
+
+def _blank_bucket() -> dict:
+    return {"standard_credit": 0.0, "supplemental_credit": 0.0, "corrections": 0.0,
+            "used": 0.0, "reserved": 0.0, "returns": 0.0, "expired": 0.0, "other": 0.0,
+            "closing": None}
+
+
+async def _employee_flows(employee_id: str) -> dict:
+    """Bucket every ledger row of an employee into its accounting period."""
+    rows = await _db().paid_leave_history.find(
+        {"employee_id": employee_id}, {"_id": 0}).sort("changed_at", 1).to_list(5000)
+    buckets: dict = {}
+    for r in rows:
+        key = _period_of(r)
+        b = buckets.setdefault(key, _blank_bucket())
+        amt = _round(r.get("change_amount"))
+        action = r.get("action_type") or ""
+        if action == "MONTHLY_GENERATION":
+            b["standard_credit"] += amt
+        elif action == "SUPPLEMENTAL_CREDIT":
+            b["supplemental_credit"] += amt
+        elif action in ("CORRECTION", "IMPORT"):
+            b["corrections"] += amt
+        elif action in RESERVE_ACTIONS:
+            b["reserved"] += -amt
+        elif action in RETURN_ACTIONS:
+            b["returns"] += amt
+        elif action == "PAID_LEAVE_APPROVED":
+            b["used"] += -amt
+        elif action == "EXPIRY":
+            b["expired"] += -amt
+        else:
+            b["other"] += amt
+        b["closing"] = _round(r.get("new_balance"))
+    return buckets
+
+
+def _carry(buckets: dict, upto: tuple[int, int]) -> float:
+    """Closing balance at the end of the period just before `upto`."""
+    prior = [k for k in buckets if k < upto]
+    if not prior:
+        return 0.0
+    last = max(prior)
+    if upto[0] > last[0]:
+        return 0.0  # positive entitlement never crosses the calendar year
+    return _round(buckets[last]["closing"] or 0.0)
+
+
+# --------------------------------------------------------------------------
+# Router
+# --------------------------------------------------------------------------
+def get_router(deps: dict) -> APIRouter:
+    D.update(deps)
+    get_current_user = deps["get_current_user"]
+    require_admin = deps["require_admin"]
+    require_any_admin = deps["require_any_admin"]
+    router = APIRouter(prefix="/api/admin/paid-leave")
+
+    @router.get("/period")
+    async def period_status(year: int, month: Optional[int] = None,
+                            current_user: dict = Depends(get_current_user)):
+        require_any_admin(current_user)
+        if month is None:
+            return {"year": int(year), "month": None, "scope": "annual",
+                    "state": "annual", "state_label": "Annual report (view only)",
+                    "can_generate": False, "can_import": False, "can_freeze": False,
+                    "can_credit_new": False, "can_export": True,
+                    "reasons": {"can_generate": "Select a single month to run monthly actions.",
+                                "can_import": "Select a single month to upload corrections.",
+                                "can_freeze": "Select a single month to freeze.",
+                                "can_credit_new": "Select a single month to credit newly confirmed employees."}}
+        _check_month(year, month)
+        p = await get_period(year, month)
+        missing = await missing_credit_employees(year, month)
+        eligible, _ = await eligible_employees(year, month)
+        flags = _action_flags(p, year, month, len(missing))
+        return {
+            "year": int(year), "month": int(month), "scope": "month",
+            "state": p.get("state", NOT_GENERATED),
+            "state_label": STATE_LABEL.get(p.get("state", NOT_GENERATED)),
+            "legacy": bool(p.get("legacy")),
+            "generation": p.get("generation"),
+            "freeze": p.get("freeze"),
+            "corrections": p.get("corrections") or [],
+            "revision": await _period_revision(year, month),
+            "eligible_count": len(eligible),
+            "missing_credit_count": len(missing),
+            "frozen_message": FROZEN_MESSAGE if p.get("state") == FROZEN else None,
+            **flags,
+        }
+
+    @router.get("/newly-confirmed")
+    async def newly_confirmed(year: int, month: int,
+                              current_user: dict = Depends(get_current_user)):
+        require_any_admin(current_user)
+        _check_month(year, month)
+        rows = await missing_credit_employees(year, month)
+        return {"year": int(year), "month": int(month), "count": len(rows), "amount": STANDARD_CREDIT,
+                "employees": [{"employee_id": e["id"], "emp_code": D["emp_display_id"](e),
+                               "emp_name": e.get("full_name"), "team": e.get("team"),
+                               "department": e.get("department"),
+                               "confirmation_date": e.get("confirmation_date")} for e in rows[:500]]}
+
+    async def _credit(employees: list, y: int, m: int, source: str, current_user: dict,
+                      operation_id: str, note: str) -> dict:
+        """Issue the standard +1 once per employee-month. The unique index on
+        (employee_id, year, month, kind) is the authority, so repeated clicks,
+        a lost response, the supplemental action and a concurrent admin can never
+        produce a second credit."""
+        credited, already, failed = 0, 0, []
+        for e in employees:
+            # Revalidate against live data immediately before writing.
+            ref = min(_today(), _month_last_day(y, m))
+            fresh = await _db().employees.find_one({"id": e["id"], "is_deleted": {"$ne": True}}, {"_id": 0})
+            ok, reason = D["is_confirmed_fulltime"](fresh or {}, ref)
+            if not fresh or not ok or (fresh.get("employee_status") or "") != D["ACTIVE_STATUS"]:
+                failed.append({"employee_id": e["id"], "emp_name": e.get("full_name"),
+                               "reason": reason or "Employee is not Active"})
+                continue
+            try:
+                await _db().paid_leave_awards.insert_one({
+                    "id": str(uuid.uuid4()), "employee_id": e["id"], "year": int(y), "month": int(m),
+                    "kind": "standard", "source": source, "amount": STANDARD_CREDIT,
+                    "operation_id": operation_id, "emp_name": fresh.get("full_name"),
+                    "confirmation_date": fresh.get("confirmation_date"),
+                    "created_by": (current_user or {}).get("id"),
+                    "created_at": _now().isoformat(),
+                })
+            except Exception as exc:  # duplicate key → already credited
+                if "duplicate" in str(exc).lower() or "E11000" in str(exc):
+                    already += 1
+                    continue
+                failed.append({"employee_id": e["id"], "emp_name": fresh.get("full_name"),
+                               "reason": "Credit could not be recorded"})
+                continue
+            prev = _round(fresh.get("available_paid_leave"))
+            await _db().employees.update_one({"id": e["id"]},
+                                             {"$inc": {"available_paid_leave": STANDARD_CREDIT}})
+            await D["write_history"](e["id"], fresh.get("full_name"), prev, prev + STANDARD_CREDIT,
+                                     "MONTHLY_GENERATION" if source == "generate" else "SUPPLEMENTAL_CREDIT",
+                                     current_user, month=int(m), year=int(y), note=note)
+            credited += 1
+        return {"credited": credited, "already_credited": already, "failed": failed}
+
+    @router.post("/generate")
+    async def generate(body: dict = Body(...), current_user: dict = Depends(get_current_user)):
+        require_admin(current_user)
+        y, m = int(body.get("year")), int(body.get("month"))
+        _check_month(y, m)
+        p = await get_period(y, m)
+        flags = _action_flags(p, y, m, 0)
+        if not flags["can_generate"]:
+            raise HTTPException(status_code=400,
+                                detail=flags["reasons"].get("can_generate", "Generation is not available."))
+        operation_id = str(uuid.uuid4())
+        await _set_period(y, m, {"state": GENERATING,
+                                 "generation": {"status": "in_progress", "operation_id": operation_id,
+                                                "started_at": _now().isoformat(),
+                                                "performed_by": current_user["id"],
+                                                "performed_by_name": current_user.get("full_name") or current_user.get("username")}})
+        eligible, ineligible = await eligible_employees(y, m)
+        try:
+            result = await _credit(eligible, y, m, "generate", current_user, operation_id,
+                                   f"Monthly +1 paid leave for {_month_label(y, m)}")
+        except Exception:
+            await _set_period(y, m, {"state": GENERATING,
+                                     "generation.status": "unresolved"})
+            raise
+        summary = {
+            "status": "completed", "operation_id": operation_id,
+            "credited": result["credited"], "already_credited": result["already_credited"],
+            "ineligible": len(ineligible), "failed": len(result["failed"]),
+            "failed_rows": result["failed"][:50],
+            "ineligible_rows": [{"employee_id": e["id"], "emp_name": e.get("full_name"), "reason": r}
+                                for e, r in ineligible[:50]],
+            "eligible": len(eligible),
+            "performed_by": current_user["id"],
+            "performed_by_name": current_user.get("full_name") or current_user.get("username"),
+            "completed_at": _now().isoformat(),
+        }
+        # Successful generation opens the month for corrections — it never freezes it.
+        await _set_period(y, m, {"state": OPEN, "generation": summary})
+        await D["mark_advance_settled"](y, m)
+        return {"message": (f"Credited {result['credited']} employee(s) for {_month_label(y, m)}. "
+                            f"{result['already_credited']} already credited, {len(ineligible)} ineligible, "
+                            f"{len(result['failed'])} failed."),
+                "state": OPEN, **summary}
+
+    @router.post("/credit-newly-confirmed")
+    async def credit_newly_confirmed(body: dict = Body(...),
+                                     current_user: dict = Depends(get_current_user)):
+        require_admin(current_user)
+        y, m = int(body.get("year")), int(body.get("month"))
+        _check_month(y, m)
+        p = await get_period(y, m)
+        if p.get("state") not in (OPEN, FROZEN):
+            raise HTTPException(status_code=400,
+                                detail="Run the monthly generation before crediting newly confirmed employees.")
+        rows = await missing_credit_employees(y, m)
+        operation_id = str(uuid.uuid4())
+        result = await _credit(rows, y, m, "supplemental", current_user, operation_id,
+                               f"Newly confirmed — standard credit for {_month_label(y, m)}")
+        await _set_period(y, m, {}, push={"supplemental_runs": {
+            "operation_id": operation_id, "credited": result["credited"],
+            "already_credited": result["already_credited"], "failed": len(result["failed"]),
+            "at": _now().isoformat(), "by": current_user["id"],
+            "by_name": current_user.get("full_name") or current_user.get("username"),
+            "reason": (body.get("reason") or "Newly confirmed employees")}})
+        await D["mark_advance_settled"](y, m)
+        # The month's state (including a freeze) is deliberately left unchanged.
+        return {"message": f"Credited {result['credited']} newly confirmed employee(s) for {_month_label(y, m)}.",
+                "state": p.get("state"), **result}
+
+    @router.post("/freeze")
+    async def freeze(body: dict = Body(...), current_user: dict = Depends(get_current_user)):
+        require_admin(current_user)
+        y, m = int(body.get("year")), int(body.get("month"))
+        _check_month(y, m)
+        p = await get_period(y, m)
+        if p.get("state") == FROZEN:
+            return {"message": f"{_month_label(y, m)} is already frozen.", "state": FROZEN,
+                    "freeze": p.get("freeze"), "no_change": True}
+        flags = _action_flags(p, y, m, 0)
+        if not flags["can_freeze"]:
+            raise HTTPException(status_code=400,
+                                detail=flags["reasons"].get("can_freeze", "Freeze is not available."))
+        await _set_period(y, m, {"state": FROZEN, "freeze": {
+            "by": current_user["id"],
+            "by_name": current_user.get("full_name") or current_user.get("username"),
+            "at": _now().isoformat(),
+            "revision": await _period_revision(y, m),
+            "reason": body.get("reason") or "",
+        }})
+        return {"message": f"{_month_label(y, m)} is now frozen. {FROZEN_MESSAGE}", "state": FROZEN}
+
+    # ---------------- report ----------------
+    async def _report_rows(y: int, month: Optional[int], search: Optional[str]) -> list:
+        # Everyone eligible in the period plus anyone who has ledger history there,
+        # so inactive employees keep their history.
+        eligible, _ = await eligible_employees(y, month or 12)
+        ids = {e["id"]: e for e in eligible}
+        hist_q = {"year": int(y)} if month is None else {"year": int(y), "month": int(month)}
+        for r in await _db().paid_leave_history.find(hist_q, {"_id": 0, "employee_id": 1}).to_list(20000):
+            ids.setdefault(r["employee_id"], None)
+        out = []
+        for emp_id, emp in ids.items():
+            if emp is None:
+                emp = await _db().employees.find_one({"id": emp_id}, {"_id": 0}) or {"id": emp_id}
+            buckets = await _employee_flows(emp_id)
+            if month is None:
+                months = [k for k in buckets if k[0] == int(y)]
+                flows = _blank_bucket()
+                for k in months:
+                    for f in flows:
+                        if f != "closing":
+                            flows[f] += buckets[k][f]
+                closing_before_expiry = 0.0
+                if months:
+                    last = max(months)
+                    closing_before_expiry = _round((buckets[last]["closing"] or 0.0)
+                                                   + buckets[last]["expired"])
+                row = {**flows, "closing_before_expiry": closing_before_expiry,
+                       "expired": _round(flows["expired"]),
+                       "carry_to_next_year": 0.0,
+                       "closing": _round(buckets[max(months)]["closing"]) if months else 0.0}
+            else:
+                key = (int(y), int(month))
+                b = buckets.get(key, _blank_bucket())
+                opening = _carry(buckets, key)
+                closing = b["closing"]
+                if closing is None:
+                    closing = opening
+                # Historical closing keeps the unused balance that stood before the
+                # year-end expiry was posted; the expiry is reported separately.
+                row = {**{k: _round(v) for k, v in b.items() if k != "closing"},
+                       "opening": _round(opening),
+                       "closing": _round(closing + b["expired"]),
+                       "closing_after_expiry": _round(closing)}
+            row.update({
+                "employee_id": emp_id, "emp_code": D["emp_display_id"](emp),
+                "emp_name": emp.get("full_name") or "", "team": emp.get("team") or "",
+                "department": emp.get("department") or "",
+                "employee_status": emp.get("employee_status") or "",
+                "available_paid_leave": _round(emp.get("available_paid_leave")),
+                "has_history": any(k[0] == int(y) for k in buckets),
+            })
+            out.append(row)
+        q = (search or "").strip().lower()
+        if q:
+            out = [r for r in out if q in r["emp_name"].lower() or q in r["team"].lower()
+                   or q in r["emp_code"].lower()]
+        out.sort(key=lambda r: r["emp_name"].lower())
+        return out
+
+    @router.get("/report")
+    async def report(year: int, month: Optional[int] = None, search: Optional[str] = None,
+                     current_user: dict = Depends(get_current_user)):
+        require_any_admin(current_user)
+        rows = await _report_rows(year, month, search)
+        totals = {k: _round(sum(r.get(k) or 0 for r in rows)) for k in
+                  ("standard_credit", "supplemental_credit", "corrections", "used", "reserved",
+                   "returns", "expired")}
+        if month is None:
+            totals["closing_before_expiry"] = _round(sum(r.get("closing_before_expiry") or 0 for r in rows))
+            totals["carry_to_next_year"] = 0.0
+        p = await get_period(year, month) if month else {"state": "annual"}
+        return {"year": int(year), "month": month, "state": p.get("state"),
+                "provisional": p.get("state") in (NOT_GENERATED, GENERATING, OPEN),
+                "count": len(rows), "rows": rows, "totals": totals}
+
+    # ---------------- export ----------------
+    @router.get("/export")
+    async def export(year: int, month: Optional[int] = None, search: Optional[str] = None,
+                     current_user: dict = Depends(get_current_user)):
+        require_any_admin(current_user)
+        from openpyxl.styles import Font, PatternFill, Protection
+        rows = await _report_rows(year, month, search)
+        p = await get_period(year, month) if month else {"state": "annual"}
+        editable = month is not None and p.get("state") == OPEN
+        revision = await _period_revision(year, month) if month else 0
+        ref = str(uuid.uuid4())
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Paid Leave"
+        if month is None:
+            headers = ["Employee ID", "Employee Name", "Department", "Team", "Year",
+                       "Total Standard Credits", "Total Supplemental Credits", "Total Corrections",
+                       "Approved Usage", "Pending Reservations", "Returns",
+                       "Closing Before Expiry", "Expired", "Carry To Next Year"]
+        else:
+            headers = EXPORT_HEADERS
+        ws.append(headers)
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        fill = PatternFill("solid", fgColor="FFF2CC")
+        for r in rows:
+            if month is None:
+                ws.append([r["emp_code"], r["emp_name"], r["department"], r["team"], int(year),
+                           r["standard_credit"], r["supplemental_credit"], r["corrections"],
+                           r["used"], r["reserved"], r["returns"],
+                           r["closing_before_expiry"], r["expired"], 0])
+            else:
+                ws.append([r["emp_code"], r["emp_name"], r["department"], r["team"], int(year),
+                           calendar.month_name[int(month)], r["opening"], r["standard_credit"],
+                           r["supplemental_credit"], r["corrections"], r["used"], r["reserved"],
+                           r["closing"]])
+        widths = {"A": 16, "B": 30, "C": 22, "D": 22, "E": 10, "F": 14}
+        for col, width in widths.items():
+            ws.column_dimensions[col].width = width
+        for col in [chr(ord("G") + i) for i in range(len(headers) - 6)]:
+            ws.column_dimensions[col].width = 18
+        ws.freeze_panes = "A2"
+        # Protection keeps identity/period cells locked while column widths stay
+        # resizable; the server re-validates everything on import regardless.
+        ws.protection.sheet = True
+        ws.protection.password = "paidleave"
+        ws.protection.formatColumns = False
+        ws.protection.formatRows = False
+        for row in ws.iter_rows(min_row=2, max_row=max(1, ws.max_row)):
+            for cell in row:
+                is_editable = editable and cell.column == EDITABLE_COL
+                cell.protection = Protection(locked=not is_editable)
+                if is_editable:
+                    cell.fill = fill
+
+        meta = wb.create_sheet("Manifest")
+        kind = ("Correction workbook (editable)" if editable else
+                ("Annual report (read only)" if month is None else "Monthly report (read only)"))
+        for k, v in (("Export Reference", ref), ("Template", "paid-leave-v2"), ("Type", kind),
+                     ("Year", int(year)), ("Month", int(month) if month else "All months"),
+                     ("Period State", p.get("state")), ("Financial Revision", revision),
+                     ("Employees Included", len(rows)),
+                     ("Exported At", _now().isoformat()),
+                     ("Editable Column", EXPORT_HEADERS[-1] if editable else "None")):
+            meta.append([k, v])
+        meta.column_dimensions["A"].width = 24
+        meta.column_dimensions["B"].width = 44
+        meta.protection.sheet = True
+
+        await _db().paid_leave_exports.insert_one({
+            "id": ref, "year": int(year), "month": int(month) if month else None,
+            "revision": revision, "state": p.get("state"), "editable": editable,
+            "rows": {r["emp_code"]: r.get("closing" if month else "closing_before_expiry")
+                     for r in rows},
+            "employee_ids": {r["emp_code"]: r["employee_id"] for r in rows},
+            "created_at": _now().isoformat(), "created_by": current_user["id"],
+        })
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        label = f"{year}" if month is None else f"{year}_{int(month):02d}"
+        suffix = "annual_report" if month is None else ("correction" if editable else "report")
+        return StreamingResponse(
+            buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=paid_leave_{label}_{suffix}.xlsx",
+                     "X-Export-Reference": ref})
+
+    # ---------------- import ----------------
+    async def _read_correction_file(content: bytes, y: int, m: int) -> dict:
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(content), data_only=False)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Unable to read the uploaded Excel file.")
+        if "Manifest" not in wb.sheetnames:
+            raise HTTPException(status_code=400,
+                                detail="This is not a Paid Leave correction workbook. Download a fresh export first.")
+        meta = {str(r[0]): r[1] for r in wb["Manifest"].iter_rows(values_only=True) if r and r[0]}
+        if str(meta.get("Template")) != "paid-leave-v2":
+            raise HTTPException(status_code=400, detail="Unsupported workbook template.")
+        if "editable" not in str(meta.get("Type", "")).lower():
+            raise HTTPException(status_code=400,
+                                detail="Report workbooks cannot be used as correction templates. Download the open month's correction workbook.")
+        if int(meta.get("Year") or 0) != int(y) or int(meta.get("Month") or 0) != int(m):
+            raise HTTPException(status_code=400,
+                                detail=f"This workbook belongs to {meta.get('Month')}/{meta.get('Year')}, not {_month_label(y, m)}.")
+        ws = wb["Paid Leave"]
+        all_rows = list(ws.iter_rows(values_only=True))
+        headers = [str(h or "").strip() for h in (all_rows[0] if all_rows else [])]
+        if headers != EXPORT_HEADERS:
+            raise HTTPException(status_code=400, detail="The workbook columns were changed. Download a fresh export.")
+        return {"ref": str(meta.get("Export Reference") or ""),
+                "revision": int(meta.get("Financial Revision") or 0),
+                "rows": all_rows[1:]}
+
+    async def _validate_correction(content: bytes, y: int, m: int) -> dict:
+        parsed = await _read_correction_file(content, y, m)
+        export_doc = await _db().paid_leave_exports.find_one({"id": parsed["ref"]}, {"_id": 0})
+        if not export_doc:
+            raise HTTPException(status_code=400,
+                                detail="This workbook was not issued by the system (unknown export reference). Download a fresh export.")
+        current_revision = await _period_revision(y, m)
+        stale = int(export_doc.get("revision") or 0) != int(current_revision)
+        errors, changes, unchanged, seen = [], [], 0, set()
+        for i, raw in enumerate(parsed["rows"], start=2):
+            row = list(raw) + [None] * (len(EXPORT_HEADERS) - len(raw))
+            code = ("" if row[0] is None else str(row[0]).strip())
+            value = row[EDITABLE_COL - 1]
+            if not code and value is None:
+                continue
+            if not code:
+                errors.append({"row": i, "employee_id": "", "reason": "Missing Employee ID"})
+                continue
+            if code in seen:
+                errors.append({"row": i, "employee_id": code, "reason": "Duplicate Employee ID in file"})
+                continue
+            seen.add(code)
+            emp_id = (export_doc.get("employee_ids") or {}).get(code)
+            emp = await _db().employees.find_one(
+                {"is_deleted": {"$ne": True}, "$or": [{"id": emp_id or "__none__"},
+                                                      {"custom_employee_id": code},
+                                                      {"emp_id": code}, {"id": code}]}, {"_id": 0})
+            if not emp:
+                errors.append({"row": i, "employee_id": code, "reason": "Employee ID not found"})
+                continue
+            # Protected identity / period fields must match the authoritative record.
+            if str(row[1] or "").strip().lower() != str(emp.get("full_name") or "").strip().lower():
+                errors.append({"row": i, "employee_id": code,
+                               "reason": f"Employee Name was changed (system: '{emp.get('full_name')}')"})
+                continue
+            if int(row[4] or 0) != int(y) or str(row[5] or "").strip() != calendar.month_name[int(m)]:
+                errors.append({"row": i, "employee_id": code, "reason": "Year/Month cell was changed"})
+                continue
+            if isinstance(value, str) and value.strip().startswith("="):
+                errors.append({"row": i, "employee_id": code,
+                               "reason": "Formulas are not allowed in Available Paid Leave"})
+                continue
+            if value is None or str(value).strip() == "":
+                errors.append({"row": i, "employee_id": code,
+                               "reason": "Available Paid Leave is blank — enter the intended balance"})
+                continue
+            try:
+                target = round(float(str(value).strip()), 2)
+            except (TypeError, ValueError):
+                errors.append({"row": i, "employee_id": code, "reason": f"Invalid value: '{value}'"})
+                continue
+            if abs(target * 2 - round(target * 2)) > 1e-9:
+                errors.append({"row": i, "employee_id": code, "reason": "Use full or half days (0.5 steps)"})
+                continue
+            current = _round(emp.get("available_paid_leave"))
+            if target < -1e-9:
+                outstanding = _round(await _outstanding_commitment(emp["id"]))
+                if target < -outstanding - 1e-9:
+                    errors.append({"row": i, "employee_id": code,
+                                   "reason": "A negative balance must be backed by an existing advance or reservation"})
+                    continue
+            delta = round(target - current, 1)
+            if abs(delta) < 1e-9:
+                unchanged += 1
+                continue
+            changes.append({"row": i, "employee_id": emp["id"], "emp_code": code,
+                            "emp_name": emp.get("full_name"), "old_value": current,
+                            "new_value": _round(target), "delta": delta})
+        return {"export_ref": parsed["ref"], "file_revision": int(export_doc.get("revision") or 0),
+                "current_revision": current_revision, "stale": stale, "errors": errors,
+                "changes": changes, "unchanged": unchanged,
+                "total_rows": len(parsed["rows"])}
+
+    async def _outstanding_commitment(employee_id: str) -> float:
+        rows = await _db().leaves.find(
+            {"employee_id": employee_id, "consider_as_paid_leave": True,
+             "paid_leave_reservation_status": "reserved"},
+            {"_id": 0, "paid_leave_amount": 1}).to_list(200)
+        return sum(float(r.get("paid_leave_amount") or 0) for r in rows)
+
+    def _file_hash(content: bytes) -> str:
+        return hashlib.sha256(content).hexdigest()
+
+    @router.post("/import/preview")
+    async def import_preview(year: int, month: int, file: UploadFile = FastAPIFile(...),
+                             current_user: dict = Depends(get_current_user)):
+        require_admin(current_user)
+        _check_month(year, month)
+        p = await get_period(year, month)
+        if p.get("state") != OPEN:
+            raise HTTPException(status_code=400, detail=_action_flags(p, year, month, 0)["reasons"]
+                                .get("can_import", "Corrections are not available for this month."))
+        content = await file.read()
+        result = await _validate_correction(content, year, month)
+        receipt = await _db().paid_leave_receipts.find_one(
+            {"year": int(year), "month": int(month), "file_hash": _file_hash(content)}, {"_id": 0})
+        return {"year": int(year), "month": int(month), "file_name": file.filename,
+                "file_hash": _file_hash(content), "already_applied": bool(receipt),
+                "receipt": receipt, "valid": not result["errors"] and not result["stale"],
+                **result}
+
+    @router.post("/import/confirm")
+    async def import_confirm(year: int, month: int, reason: str = "",
+                             file: UploadFile = FastAPIFile(...),
+                             current_user: dict = Depends(get_current_user)):
+        require_admin(current_user)
+        _check_month(year, month)
+        if not (reason or "").strip():
+            raise HTTPException(status_code=400, detail="A correction reason is required.")
+        content = await file.read()
+        fhash = _file_hash(content)
+        prior = await _db().paid_leave_receipts.find_one(
+            {"year": int(year), "month": int(month), "file_hash": fhash}, {"_id": 0})
+        if prior:
+            # Identical replay → return the original receipt, change nothing.
+            return {"success": True, "replay": True, "applied": 0, "receipt": prior,
+                    "message": "This exact file was already applied — no changes were made."}
+        result = await _validate_correction(content, year, month)
+        if result["errors"]:
+            return {"success": False, "applied": 0, "message":
+                    "The workbook contains validation errors. No changes were applied.", **result}
+        if result["stale"]:
+            return {"success": False, "applied": 0, "message":
+                    "This export is out of date — paid leave changed after it was downloaded. "
+                    "Download a fresh export and re-apply your corrections.", **result}
+        # Re-check authority, period state and revision at commit time.
+        p = await get_period(year, month)
+        if p.get("state") != OPEN:
+            raise HTTPException(status_code=409, detail=FROZEN_MESSAGE if p.get("state") == FROZEN
+                                else "The month is no longer open for corrections.")
+        if await _period_revision(year, month) != result["current_revision"]:
+            return {"success": False, "applied": 0, "message":
+                    "Paid leave changed while the preview was open. Download a fresh export.", **result}
+        operation_id = str(uuid.uuid4())
+        applied = []
+        for ch in result["changes"]:
+            await _db().employees.update_one({"id": ch["employee_id"]},
+                                             {"$inc": {"available_paid_leave": ch["delta"]}})
+            await D["write_history"](ch["employee_id"], ch["emp_name"], ch["old_value"],
+                                     ch["new_value"], "CORRECTION", current_user,
+                                     month=int(month), year=int(year),
+                                     note=f"Correction ({reason.strip()}) — operation {operation_id}")
+            applied.append(ch)
+        receipt = {
+            "id": str(uuid.uuid4()), "year": int(year), "month": int(month), "file_hash": fhash,
+            "export_ref": result["export_ref"], "operation_id": operation_id,
+            "reason": reason.strip(), "applied_rows": len(applied),
+            "changes": applied[:500], "created_at": _now().isoformat(),
+            "created_by": current_user["id"],
+            "created_by_name": current_user.get("full_name") or current_user.get("username"),
+        }
+        await _db().paid_leave_receipts.insert_one(dict(receipt))
+        receipt.pop("_id", None)
+        await _set_period(year, month, {}, push={"corrections": {
+            "at": receipt["created_at"], "by": current_user["id"],
+            "by_name": receipt["created_by_name"], "reason": receipt["reason"],
+            "rows": len(applied), "export_ref": result["export_ref"],
+            "operation_id": operation_id}})
+        return {"success": True, "replay": False, "applied": len(applied), "receipt": receipt,
+                "message": f"Applied {len(applied)} correction(s) for {_month_label(year, month)}.",
+                **result}
+
+    return router
+
+
+async def ensure_indexes(db):
+    """Credit uniqueness is enforced by the database, not by application logic."""
+    try:
+        await db.paid_leave_awards.create_index(
+            [("employee_id", 1), ("year", 1), ("month", 1), ("kind", 1)],
+            unique=True, name="uniq_employee_period_award")
+    except Exception:
+        pass
+    for coll, spec, name in (
+        (db.paid_leave_periods, [("year", 1), ("month", 1)], "uniq_paid_leave_period"),
+        (db.paid_leave_receipts, [("year", 1), ("month", 1), ("file_hash", 1)], "uniq_paid_leave_receipt"),
+    ):
+        try:
+            await coll.create_index(spec, unique=True, name=name)
+        except Exception:
+            pass
+    try:
+        await db.paid_leave_history.create_index([("employee_id", 1), ("changed_at", 1)],
+                                                 name="paid_leave_history_emp_time")
+    except Exception:
+        pass

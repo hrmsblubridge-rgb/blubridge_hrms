@@ -158,3 +158,10 @@ Extra dummy employees seeded for the screenshot reproduction: SHOT1 "Screenshot 
 SHOT2 "Four Late Case" (Research Unit, team Screenshot, Oct-2026 data).
 Live Atlas config (`hrms_blubridge`) restored in backend/.env after testing; live `admin`
 password remains the one the user set themselves on 2026-12-24 (pinned value no longer valid there).
+
+## Paid Leave isolated test logins (NOT production)
+- `hrtest` (HR) and `emptest` (employee, linked to fixture employee seed-001) exist ONLY in the
+  isolated database `hrms_paidleave_test`, created by `backend/tests/seed_paid_leave_isolated.py`.
+- The password is taken from the `PAID_LEAVE_TEST_PASSWORD` environment variable (the seed
+  script's default is in that file); it is deliberately not recorded here.
+- These accounts do not exist in the live database — verified after restoring `DB_NAME`.

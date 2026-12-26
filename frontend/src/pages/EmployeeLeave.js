@@ -383,7 +383,9 @@ const EmployeeLeave = () => {
                 </label>
                 {advanceApplies && paidAdvance.allowed ? (
                   <p className="text-[11px] text-emerald-700 mt-1.5 ml-6.5" data-testid="paid-leave-advance-hint">
-                    {paidAdvance.message}
+                    {paidAdvance.message} Target month: <strong>{paidAdvance.target_label}</strong> ·
+                    Remaining advance allowance: <strong>{paidAdvance.remaining} day</strong> ·
+                    This request: <strong>{paidAdvance.amount} day</strong>.
                     {form.consider_as_paid_leave && (
                       <> Paid Leave Deduction: <strong>{form.leave_split === 'Full Day' ? '1' : '0.5'} Day</strong>.</>
                     )}

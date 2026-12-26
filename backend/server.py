@@ -30,6 +30,7 @@ import csv
 import openpyxl
 import settings_module
 import policy_compliance
+import paid_leave_v2
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -2729,7 +2730,18 @@ def _leave_is_paid(leave: dict) -> bool:
 
 
 async def _get_paid_balance(employee_id: str) -> float:
-    emp = await db.employees.find_one({"id": employee_id}, {"_id": 0, "available_paid_leave": 1})
+    emp = await db.employees.find_one(
+        {"id": employee_id},
+        {"_id": 0, "id": 1, "full_name": 1, "available_paid_leave": 1, "paid_leave_expiry_year": 1})
+    if emp:
+        # Calendar-year expiry is posted on first touch in the new year, so an
+        # unused positive balance can never be spent after 31 December (IST).
+        try:
+            if await paid_leave_v2.ensure_year_boundary(employee_id, emp):
+                emp = await db.employees.find_one({"id": employee_id},
+                                                  {"_id": 0, "available_paid_leave": 1})
+        except Exception as e:
+            logger.warning(f"paid leave year boundary check failed for {employee_id}: {e}")
     return round(float((emp or {}).get("available_paid_leave") or 0.0), 1)
 
 
@@ -2821,7 +2833,10 @@ async def _month_paid_finalized(key: str) -> bool:
         y, m = key.split("-")
     except (ValueError, AttributeError):
         return False
-    return bool(await db.paid_leave_generation.find_one({"year": int(y), "month": int(m)}, {"_id": 1}))
+    if await db.paid_leave_generation.find_one({"year": int(y), "month": int(m)}, {"_id": 1}):
+        return True  # legacy finalization
+    rec = await db.paid_leave_periods.find_one({"year": int(y), "month": int(m)}, {"_id": 0, "state": 1})
+    return bool(rec and rec.get("state") in ("open", "frozen"))
 
 
 async def _advance_paid_context(emp: dict, start_date: str, end_date: str, leave_split: str,
@@ -2862,7 +2877,8 @@ async def _advance_paid_context(emp: dict, start_date: str, end_date: str, leave
     if raw_month and raw_month != target and adv_used > 1e-9 and not await _month_paid_finalized(raw_month):
         res["message"] = f"Your previous advance paid leave for {_month_key_label(raw_month)} is not settled yet."
         return res
-    if base < -1e-9:
+    if base < -1e-9 and used <= 1e-9:
+        # Negative balance that is NOT this target month's advance allocation.
         res["message"] = "Advance paid leave is available only when your available paid leave is 0."
         return res
     remaining = round(ADVANCE_PAID_LEAVE_MAX - used, 1)
@@ -2873,6 +2889,19 @@ async def _advance_paid_context(emp: dict, start_date: str, end_date: str, leave
     if amount - remaining > 1e-9:
         res["message"] = f"Remaining advance paid leave: {remaining:g} day. This request needs {amount:g} day(s)."
         return res
+    # A half-day advance may only be completed on a DIFFERENT date — two separate
+    # half-days on the same date are not a substitute for the full-day request.
+    if used > 1e-9:
+        clash = await db.leaves.find_one({
+            "employee_id": (emp or {}).get("id"), "is_advance_paid_leave": True,
+            "advance_target_month": target, "start_date": start_date,
+            "status": {"$in": ["pending", "approved", "Pending", "Approved"]},
+            **({"id": {"$ne": ignore_leave.get("id")}} if ignore_leave else {}),
+        }, {"_id": 1})
+        if clash:
+            res["message"] = ("You already have an advance paid leave on this date. The remaining "
+                              "half day must be taken on a different date.")
+            return res
     res["allowed"] = True
     res["message"] = ("Advance paid leave is available for next month. Maximum 1 day."
                       if used <= 1e-9 else f"Remaining advance paid leave: {remaining:g} day.")
@@ -14211,227 +14240,6 @@ async def paid_leave_status(year: int, month: int, current_user: dict = Depends(
     }
 
 
-@api_router.post("/admin/paid-leave/generate")
-async def paid_leave_generate(body: PaidLeaveMonthBody, current_user: dict = Depends(get_current_user)):
-    import calendar
-    require_admin(current_user)  # HR only
-    y, m = int(body.year), int(body.month)
-    if not (1 <= m <= 12):
-        raise HTTPException(status_code=400, detail="Invalid month")
-    existing = await db.paid_leave_generation.find_one({"year": y, "month": m})
-    if existing:
-        mn = calendar.month_name[m]
-        if existing.get("method") == "generate":
-            raise HTTPException(status_code=400, detail=f"Paid Leave has already been generated for {mn} {y}.")
-        raise HTTPException(status_code=400, detail=f"Paid Leave generation is not available for {mn} {y} because the month has already been finalized through Import/Export.")
-    eligible = await _eligible_paid_employees(active_only=True)
-    count = 0
-    for e in eligible:
-        prev = round(float(e.get("available_paid_leave") or 0.0), 1)
-        new = round(prev + 1, 1)
-        await db.employees.update_one({"id": e["id"]}, {"$inc": {"available_paid_leave": 1}})
-        await _write_paid_history(e["id"], e.get("full_name"), prev, new, "MONTHLY_GENERATION",
-                                  current_user, month=m, year=y, note="Monthly +1 paid leave")
-        count += 1
-    await db.paid_leave_generation.insert_one({
-        "id": str(uuid.uuid4()), "year": y, "month": m, "method": "generate",
-        "status": "completed", "count": count,
-        "performed_by": current_user["id"],
-        "performed_by_name": current_user.get("full_name") or current_user.get("username"),
-        "created_at": get_ist_now().isoformat(), "updated_at": get_ist_now().isoformat(),
-    })
-    await _mark_advance_settled(y, m)
-    return {"message": f"Generated 1 paid leave for {count} confirmed Full-Time employee(s) for {calendar.month_name[m]} {y}.", "count": count}
-
-
-@api_router.get("/admin/paid-leave/export")
-async def paid_leave_export(year: int, month: int, format: str = "xlsx",
-                            current_user: dict = Depends(get_current_user)):
-    require_any_admin(current_user)
-    eligible = await _eligible_paid_employees()
-    rows = [[
-        _emp_display_id(e), e.get("full_name"), e.get("department"), e.get("team"),
-        (e.get("confirmation_date") or ""), round(float(e.get("available_paid_leave") or 0.0), 1),
-    ] for e in eligible]
-    if (format or "").lower() == "csv":
-        buff = io.StringIO()
-        w = csv.writer(buff)
-        w.writerow(PAID_LEAVE_EXPORT_HEADERS)
-        w.writerows(rows)
-        data = buff.getvalue().encode("utf-8-sig")
-        return StreamingResponse(io.BytesIO(data), media_type="text/csv",
-                                 headers={"Content-Disposition": f"attachment; filename=paid_leave_{year}_{month:02d}.csv"})
-    from openpyxl.styles import Protection, Font
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "PaidLeave"
-    ws.append(PAID_LEAVE_EXPORT_HEADERS)
-    for c in ws[1]:
-        c.font = Font(bold=True)
-    for r in rows:
-        ws.append(r)
-    # Lock everything except the editable balance column (F, index 6). This
-    # protects Employee ID from casual edits; the backend ALSO re-validates.
-    ws.protection.sheet = True
-    ws.protection.password = "paidleave"
-    for row in ws.iter_rows(min_row=2, max_row=max(1, ws.max_row)):
-        for cell in row:
-            cell.protection = Protection(locked=(cell.column != 6))
-    out = io.BytesIO()
-    wb.save(out)
-    out.seek(0)
-    return StreamingResponse(out,
-                             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f"attachment; filename=paid_leave_{year}_{month:02d}.xlsx"})
-
-
-def _parse_paid_leave_sheet(filename: str, content: bytes) -> list:
-    """Return list of {employee_id, name, balance_raw} dicts from an uploaded
-    xlsx/csv. Raises HTTPException(400) on unreadable files."""
-    name = (filename or "").lower()
-    header_map = {}
-    records = []
-
-    def norm(h):
-        return re.sub(r"[^a-z]", "", str(h or "").lower())
-
-    id_keys = {"employeeid", "empid", "id"}
-    name_keys = {"employeename", "name", "fullname"}
-    bal_keys = {"existingavailablepaidleave", "availablepaidleave", "paidleave", "balance"}
-
-    if name.endswith(".csv"):
-        text = content.decode("utf-8-sig", errors="replace")
-        reader = list(csv.reader(io.StringIO(text)))
-        if not reader:
-            raise HTTPException(status_code=400, detail="The uploaded file is empty.")
-        headers = reader[0]
-        data_rows = reader[1:]
-    else:
-        try:
-            wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
-        except Exception:
-            raise HTTPException(status_code=400, detail="Unable to read the uploaded Excel file.")
-        ws = wb.active
-        all_rows = list(ws.iter_rows(values_only=True))
-        if not all_rows:
-            raise HTTPException(status_code=400, detail="The uploaded file is empty.")
-        headers = list(all_rows[0])
-        data_rows = all_rows[1:]
-
-    for idx, h in enumerate(headers):
-        nh = norm(h)
-        if nh in id_keys and "id" not in header_map:
-            header_map["id"] = idx
-        elif nh in name_keys and "name" not in header_map:
-            header_map["name"] = idx
-        elif nh in bal_keys and "balance" not in header_map:
-            header_map["balance"] = idx
-    if "id" not in header_map or "balance" not in header_map:
-        raise HTTPException(status_code=400, detail="The file must contain 'Employee ID' and 'Existing Available Paid Leave' columns.")
-
-    for r_i, row in enumerate(data_rows, start=2):
-        row = list(row)
-        def cell(k):
-            i = header_map.get(k)
-            return row[i] if (i is not None and i < len(row)) else None
-        rid = cell("id")
-        if rid is None and cell("balance") is None:
-            continue  # skip fully blank row
-        records.append({
-            "row": r_i,
-            "employee_id": ("" if rid is None else str(rid).strip()),
-            "name": ("" if cell("name") is None else str(cell("name")).strip()),
-            "balance_raw": cell("balance"),
-        })
-    return records
-
-
-@api_router.post("/admin/paid-leave/import")
-async def paid_leave_import(year: int, month: int, file: UploadFile = FastAPIFile(...),
-                            current_user: dict = Depends(get_current_user)):
-    import calendar
-    require_admin(current_user)  # HR only
-    y, m = int(year), int(month)
-    if not (1 <= m <= 12):
-        raise HTTPException(status_code=400, detail="Invalid month")
-    existing = await db.paid_leave_generation.find_one({"year": y, "month": m})
-    if existing:
-        mn = calendar.month_name[m]
-        if existing.get("method") == "import":
-            raise HTTPException(status_code=400, detail=f"Paid Leave has already been imported for {mn} {y}.")
-        raise HTTPException(status_code=400, detail=f"Paid Leave Import is not available for {mn} {y} because the month has already been finalized through Generate Paid Leave.")
-
-    content = await file.read()
-    records = _parse_paid_leave_sheet(file.filename, content)
-    if not records:
-        raise HTTPException(status_code=400, detail="The uploaded file contains no data rows.")
-
-    # ---- VALIDATE EVERYTHING FIRST (transaction-style: all-or-nothing) ----
-    errors = []
-    seen_ids = set()
-    valid = []  # (employee_doc, new_balance)
-    for rec in records:
-        rid = rec["employee_id"]
-        if not rid:
-            errors.append({"row": rec["row"], "employee_id": rid, "reason": "Missing Employee ID"})
-            continue
-        if rid in seen_ids:
-            errors.append({"row": rec["row"], "employee_id": rid, "reason": "Duplicate Employee ID in file"})
-            continue
-        seen_ids.add(rid)
-        emp = await db.employees.find_one(
-            {"is_deleted": {"$ne": True}, "$or": [
-                {"custom_employee_id": rid}, {"emp_id": rid}, {"id": rid}]},
-            {"_id": 0})
-        if not emp:
-            errors.append({"row": rec["row"], "employee_id": rid, "reason": "Employee ID not found"})
-            continue
-        ok, reason = _is_confirmed_fulltime(emp)
-        if not ok:
-            errors.append({"row": rec["row"], "employee_id": rid, "reason": reason})
-            continue
-        # Cross-check name against the ID to catch a swapped Employee ID.
-        if rec["name"] and emp.get("full_name") and \
-           rec["name"].strip().lower() != str(emp["full_name"]).strip().lower():
-            errors.append({"row": rec["row"], "employee_id": rid,
-                           "reason": f"Employee ID/Name mismatch (file: '{rec['name']}', system: '{emp['full_name']}')"})
-            continue
-        raw = rec["balance_raw"]
-        try:
-            bal = round(float(str(raw).strip()), 1)
-        except (ValueError, TypeError):
-            errors.append({"row": rec["row"], "employee_id": rid, "reason": f"Invalid balance value: '{raw}'"})
-            continue
-        if bal < 0:
-            errors.append({"row": rec["row"], "employee_id": rid, "reason": "Balance cannot be negative"})
-            continue
-        if round(bal * 2, 1) != round(bal * 2):
-            errors.append({"row": rec["row"], "employee_id": rid, "reason": "Balance must be in steps of 0.5"})
-            continue
-        valid.append((emp, bal))
-
-    if errors:
-        return {"success": False, "applied": 0, "total": len(records),
-                "errors": errors,
-                "message": "The uploaded file contains validation errors. No changes were applied."}
-
-    # ---- APPLY (only after full validation passes) ----
-    for emp, bal in valid:
-        prev = round(float(emp.get("available_paid_leave") or 0.0), 1)
-        await db.employees.update_one({"id": emp["id"]}, {"$set": {"available_paid_leave": bal}})
-        await _write_paid_history(emp["id"], emp.get("full_name"), prev, bal, "IMPORT",
-                                  current_user, month=m, year=y, note="Import set balance")
-    await db.paid_leave_generation.insert_one({
-        "id": str(uuid.uuid4()), "year": y, "month": m, "method": "import",
-        "status": "completed", "count": len(valid),
-        "performed_by": current_user["id"],
-        "performed_by_name": current_user.get("full_name") or current_user.get("username"),
-        "created_at": get_ist_now().isoformat(), "updated_at": get_ist_now().isoformat(),
-    })
-    await _mark_advance_settled(y, m)
-    return {"success": True, "applied": len(valid), "total": len(records), "errors": [],
-            "message": f"Imported paid leave balances for {len(valid)} employee(s)."}
-
 
 @api_router.get("/admin/paid-leave/history")
 async def paid_leave_history_list(year: Optional[int] = None, month: Optional[int] = None,
@@ -21125,6 +20933,20 @@ app.include_router(api_router)
 from vigilance import get_vigilance_router, ensure_vigilance_indexes  # noqa: E402
 app.include_router(get_vigilance_router(db, get_current_user))
 
+# Paid Leave Management — period lifecycle, credit uniqueness, corrections, freeze
+app.include_router(paid_leave_v2.get_router({
+    "db": db,
+    "get_current_user": get_current_user,
+    "require_admin": require_admin,
+    "require_any_admin": require_any_admin,
+    "get_ist_now": get_ist_now,
+    "is_confirmed_fulltime": _is_confirmed_fulltime,
+    "emp_display_id": _emp_display_id,
+    "write_history": _write_paid_history,
+    "mark_advance_settled": _mark_advance_settled,
+    "ACTIVE_STATUS": EmployeeStatus.ACTIVE,
+}))
+
 
 # ---------------------------------------------------------------------------
 # CENTRALISED RBAC — deny-by-default gate for the `employee` role.
@@ -21600,6 +21422,12 @@ async def ensure_indexes():
         await ensure_vigilance_indexes(db)
     except Exception as e:
         print(f"Vigilance index setup failed: {e}")
+
+    # Paid Leave — the unique award index is what enforces one credit per month
+    try:
+        await paid_leave_v2.ensure_indexes(db)
+    except Exception as e:
+        print(f"Paid leave index setup failed: {e}")
 
 
 @app.on_event("shutdown")
