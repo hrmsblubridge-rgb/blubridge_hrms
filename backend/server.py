@@ -14948,8 +14948,25 @@ async def get_my_onboarding_status(current_user: dict = Depends(get_current_user
         onboarding = doc
     
     # Get documents
-    documents = await db.onboarding_documents.find({"employee_id": employee_id}, {"_id": 0}).to_list(20)
-    
+    documents = await db.onboarding_documents.find({"employee_id": employee_id}, {"_id": 0}).to_list(50)
+
+    # Backfill placeholders for documents that became required after this onboarding
+    # record was created (e.g. the Passport-size Photograph). Existing rows are never
+    # touched, so an uploaded or verified document keeps its status and file.
+    have = {d.get("document_type") for d in documents}
+    missing = [r for r in REQUIRED_DOCUMENTS if r["type"] not in have]
+    if missing:
+        for req_doc in missing:
+            doc_record = OnboardingDocument(
+                employee_id=employee_id,
+                document_type=req_doc["type"],
+                document_label=req_doc["label"]
+            )
+            doc_data = doc_record.model_dump()
+            doc_data['created_at'] = doc_data['created_at'].isoformat()
+            await db.onboarding_documents.insert_one(doc_data.copy())
+        documents = await db.onboarding_documents.find({"employee_id": employee_id}, {"_id": 0}).to_list(50)
+
     # Check if user is in onboarding flow
     user = await db.users.find_one({"id": current_user["id"]}, {"_id": 0})
     
@@ -21438,6 +21455,12 @@ async def ensure_indexes():
         await policy_compliance.startup_sync()
     except Exception as e:
         print(f"Policy compliance sync failed: {e}")
+    # Additional Employee Information — idempotent field seeding (added by testing agent:
+    # seed_fields() was never invoked, so the form had zero fields at runtime).
+    try:
+        await employee_additional_info.seed_fields()
+    except Exception as e:
+        print(f"Additional info field seeding failed: {e}")
 
     # 2026-12-28 — The legacy startup prune of `photo` onboarding_documents has been
     # REMOVED. Passport-size Photograph is a required document again, and no startup

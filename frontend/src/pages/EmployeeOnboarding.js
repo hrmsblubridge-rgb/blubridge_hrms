@@ -61,6 +61,7 @@ const EmployeeOnboarding = () => {
   const [submitting, setSubmitting] = useState(false);
   const [selectedDocType, setSelectedDocType] = useState(null);
   const [pendingPhoto, setPendingPhoto] = useState(null);
+  const [docsVersion, setDocsVersion] = useState(0);
 
   useEffect(() => {
     fetchOnboardingStatus();
@@ -90,7 +91,8 @@ const EmployeeOnboarding = () => {
 
   const handleFileSelect = (docType) => {
     setSelectedDocType(docType);
-    fileInputRef.current?.click();
+    // Open the chooser after React has applied the document-specific accept list.
+    setTimeout(() => fileInputRef.current?.click(), 0);
   };
 
   const uploadDocument = async (fileOrBlob, fileName, docType) => {
@@ -124,7 +126,8 @@ const EmployeeOnboarding = () => {
       });
 
       toast.success(docType === 'photo' ? 'Photograph uploaded successfully' : 'Document uploaded successfully');
-      fetchOnboardingStatus();
+      await fetchOnboardingStatus();
+      setDocsVersion((v) => v + 1);
       if (docType === 'photo' && refreshAvatars) refreshAvatars();
     } catch (error) {
       console.error('Upload error:', error);
@@ -429,6 +432,7 @@ const EmployeeOnboarding = () => {
                             size="sm"
                             onClick={() => handleFileSelect(doc.document_type)}
                             disabled={isUploading}
+                            data-testid={`upload-${doc.document_type}-btn`}
                           >
                             {isUploading ? (
                               <Loader2 className="w-4 h-4 animate-spin" />
@@ -482,7 +486,7 @@ const EmployeeOnboarding = () => {
           </CardContent>
         </Card>
 
-        <AdditionalInfoForm />
+        <AdditionalInfoForm refreshToken={docsVersion} />
 
         <PassportPhotoDialog
           file={pendingPhoto}

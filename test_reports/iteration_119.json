@@ -1,0 +1,72 @@
+{
+  "summary": "E2E UI + API test of the 3 enhancements on the isolated DB hrms_aei_test (aeiadmin / aeiuser). I found and fixed 2 blocking defects (Additional Info fields were never seeded at runtime, and the employee endpoint was blocked by the policy gate). After the fixes these all work end to end: the field builder (add, archive, restore), the passport photo checks and crop/upload with avatar sync, draft, submit validation, HR mask/reveal (audited), return (remark required), resubmit, verify with profile sync, masked and full Excel export, and the searchable dropdowns in Add/Edit Employee, including saving an employee. One HIGH defect is still open: masked Aadhaar/PAN values are sent back to the server, so resubmits and HR corrections fail unless the user re-types both numbers.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "startup / GET /api/admin/additional-info-fields, GET /api/employee/additional-info", "issue": "employee_additional_info.seed_fields() was never called anywhere in server.py, so employee_info_fields was empty and the form had 0 fields at runtime. The unit test passed only because it calls seed_fields() directly. FIXED by testing agent: idempotent call added to the startup handler in server.py, after policy_compliance.startup_sync.", "priority": "CRITICAL"},
+      {"endpoint": "GET/POST /api/employee/additional-info", "issue": "Blocked by the policy-acknowledgement gate (403 POLICY_ACKNOWLEDGEMENT_REQUIRED) for new joinees with pending policies. The onboarding endpoints are allowlisted but this one was not, so the form silently rendered nothing. FIXED by testing agent: added to _EMPLOYEE_ALLOW in policy_compliance.py. Main agent should confirm this matches product intent.", "priority": "HIGH"},
+      {"endpoint": "POST /api/employee/additional-info, PUT /api/admin/additional-info/{id}", "issue": "Masked round-trip. GET returns masked Aadhaar/PAN ('XXXX XXXX 1234', 'ABXXXXX34F'), the frontend puts them in form state and posts them back, and validation then fails ('Aadhaar Number must be a 12-digit number.; PAN Number must be a valid 10-character PAN.'). Reproduced 3 ways: (1) employee saves a draft with Aadhaar/PAN, then clicks Submit; (2) employee resubmits after HR returns the form; (3) HR clicks 'Save corrections' without first clicking Reveal. Each works only after re-typing both numbers. Fix: on the backend, ignore a sensitive value that equals mask(stored) and keep the encrypted original; or on the frontend, don't send unchanged sensitive fields.", "priority": "HIGH"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/onboarding/my-status", "issue": "No backfill of missing document placeholders. Onboarding records created before 'photo' became required have no photo row, so those joinees never see a 'Passport-size Photograph' card and the Additional Info form stays blocked forever ('Pending: photo'). This is likely to affect live in-progress joinees. Add a backfill for missing REQUIRED_DOCUMENTS rows."},
+      {"endpoint": "save_submission", "issue": "Validation errors are cut to 6 with no 'and N more' (e.g. 'Personal Email ID is required' was dropped). The backend also does not enforce documents_submitted; only the UI blocks it."},
+      {"endpoint": "PUT /api/admin/additional-info/{id}", "issue": "hr_edit always sets status=SUBMITTED, even for a draft, verified or not-yet-submitted record. A verified record silently drops back to Submitted."},
+      {"endpoint": "verify_submission", "issue": "verified_by_name falls back to the username ('Verified by aeiadmin') because actor.full_name is missing on the user doc. contact_number syncs to employees.personal_phone, but the profile shows 'phone', so Phone stays '-'. blood_group syncs to the DB but is not shown in the Employee Management view."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "AdditionalInfoForm", "issue": "Race: load() runs twice (StrictMode double effect, and again on any token change). The later response calls setValues() and wipes fields the user has already typed (reproduced: typed email cleared about 2s after the form appeared). Guard with an AbortController or an ignore flag, or don't overwrite dirty state.", "selector": "[data-testid=additional-info-form]", "priority": "MEDIUM"},
+      {"component": "EmployeeOnboarding photo upload", "issue": "On the first upload the 'Photograph uploaded successfully' toast showed and the DB and avatar were updated, but the doc-photo card stayed 'NOT UPLOADED' for 8s+ and AdditionalInfoForm still showed ai-documents-pending until a page reload. AdditionalInfoForm is never told to reload after a document upload. Observed once; it could not be re-run because the status then became under_review (read-only).", "selector": "[data-testid=doc-photo], [data-testid=ai-documents-pending]", "priority": "MEDIUM"},
+      {"component": "AdditionalInfoAdmin review dialog", "issue": "The header status (DialogDescription) uses the stale 'open' row and still says 'Submitted / Pending Verification' after Return or Verify. Verify, Return and Save stay visible on a verified record. act() re-opens the dialog through openRow() after the action, so closing it while that runs re-opens it.", "selector": "[data-testid=ai-review-dialog]", "priority": "LOW"},
+      {"component": "AdditionalInfoAdmin exportXlsx", "issue": "No try/catch, so a failed export throws an unhandled rejection with no error toast. The file name is fixed as additional-information.xlsx for both the masked and the full export.", "selector": "[data-testid=ai-export], [data-testid=ai-export-full]", "priority": "LOW"},
+      {"component": "EmployeeOnboarding document upload buttons", "issue": "The Upload / Re-upload buttons have no data-testid. The file input's accept attribute is still the generic list when the chooser opens, because state updates after click().", "selector": "[data-testid=doc-photo] button", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Onboarding ai-documents-pending", "issues": ["Pending documents show raw keys ('aadhaar card, pan card, photo') instead of labels ('Passport-size Photograph')."]},
+      {"screen": "Employees Edit dialog", "issues": ["Already there before this work: Employment Type is blank for seeded employees because the stored value is 'Full-Time' and the config list has 'Full-time'. Team options are not filtered by the chosen Department; all 14 teams are listed."]}
+    ]
+  },
+  "passed_flows": [
+    "Admin /onboarding-completion: additional-info-admin + ai-admin-table render. ai-toggle-builder shows ai-form-builder with the 11 seeded fields (after the fix). Add TEST_Hobby (textarea): it appears as row 12; archive shows Archived + restore button; restore shows Active.",
+    "Employee onboarding: required list includes Passport-size Photograph. ai-documents-pending lists the missing photo.",
+    "Photo checks: .pdf gives 'must be a JPG, JPEG or PNG'; a text file renamed .jpg gives 'not a readable image'; a 100x100 jpg gives 'too small'. None of them sent any network request.",
+    "Valid PNG opens passport-photo-dialog with preview canvas and zoom. Cancel uploads nothing. Confirm uploads to Cloudinary, the photo doc becomes uploaded, and employees.avatar is set (the cropped avatar shows in the header, sidebar and profile).",
+    "Draft: badge changes to 'Draft'. Incomplete submit is rejected and names the missing fields. Aadhaar '1234' and PAN 'ABC12' are rejected. A valid submit gives 'Submitted / Pending Verification', ai-locked-note shows and the inputs are disabled.",
+    "HR review: masked by default. ai-reveal shows full values plus the 'reveal is audited' badge (audit row written). Return with an empty remark is rejected; with a remark it succeeds. The employee sees ai-returned-reason, edits and resubmits (only after re-typing Aadhaar/PAN; see the HIGH issue).",
+    "Verify: status Verified. Employee sees ai-verified-note. employees.date_of_birth=1995-05-15 and blood_group=O+ are synced, and DOB is visible in the Employee Management view, edit form and My Profile.",
+    "Excel: masked export has 'XXXX XXXX 1234' / 'ABXXXXX34F'. Full export has '123412341234' / 'ABCDE1234F'. Both are audited (export, export_sensitive). An employee calling the export endpoint gets 403.",
+    "SearchableSelect (Edit dialog): input-designation, employment-type-select, reporting-manager-select and department-select all behave correctly. 2 characters do not filter. 3 characters filter only after the debounce. Search is case-insensitive ('sEnIoR' finds 'Senior Software Engineer'). No match shows -empty; clearing the search restores the full list. The selected value is kept after a no-match search and close. Changing Department clears Team.",
+    "Add Employee end to end with values from the searchable dropdowns (TEST_ employee, Contract, Quality Analyst, Engineering/Quality Assurance, manager Chitra) saved correctly, then was permanently deleted.",
+    "No page errors or console errors in the AEI flows. The only console 403 is the app's own existing POST /api/seed."
+  ],
+  "test_report_links": ["/app/backend/tests/test_additional_info_api_live.py", "/app/test_reports/pytest/aei_live.xml"],
+  "action_items": [
+    "HIGH: fix the masked Aadhaar/PAN round-trip in save_submission or the frontend, so draft→submit, return→resubmit and HR Save corrections work without re-typing.",
+    "Keep (and review) the testing-agent fixes: seed_fields() at startup (server.py) and the /api/employee/additional-info allowlist in policy_compliance.py.",
+    "Backfill missing required onboarding_documents placeholders (photo) for existing onboarding records in /onboarding/my-status, or the live in-progress joinees cannot upload the photograph.",
+    "AdditionalInfoForm: stop a stale or duplicate load() from wiping typed values, and reload the form after a document upload so the pending banner clears without a page refresh.",
+    "AdditionalInfoAdmin: refresh the dialog header status after actions, hide Verify/Return on verified records, add try/catch + an error toast to exportXlsx.",
+    "hr_edit must not force status=SUBMITTED on draft or verified records.",
+    "tests/test_additional_info.py runs delete_many({}) on employees, onboarding_documents and notifications in hrms_aei_test. That wipes the isolated seed whenever DB_NAME is not hrms_aei_test. Point it at its own throwaway DB name.",
+    "seed_aei_isolated.py: uses document types 'aadhaar'/'pan' instead of 'aadhaar_card'/'pan_card', creates no photo placeholder, sets onboarding to under_review, and seeds no office locations, employment_type 'Full-Time' (config uses 'Full-time'), or biometric IDs."
+  ],
+  "critical_code_review_comments": [
+    "employee_additional_info.read_values masks sensitive values for every non-reveal GET, including the employee's own form. The client then posts the masked string back. Either skip values equal to the mask on write, or let the client send only changed fields.",
+    "AdditionalInfoForm/AdditionalInfoAdmin: toast.error(e.response?.data?.detail) would crash rendering if detail were ever an object or array (e.g. a 422, or the policy gate's {code,message} detail). Normalise it to a string.",
+    "list_info loads up to 5000 submissions and decrypts all of them on every list call. Filter and paginate in Mongo first.",
+    "verify_submission writes the profile before the submission status, without a transaction. That is acceptable, but log a mismatch if the second update fails."
+  ],
+  "updated_files": [
+    "/app/backend/server.py (startup: await employee_additional_info.seed_fields())",
+    "/app/backend/policy_compliance.py (_EMPLOYEE_ALLOW: GET/POST ^/api/employee/additional-info$)",
+    "/app/backend/tests/test_additional_info_api_live.py (new)"
+  ],
+  "success_rate": {"backend": "4/4 live API tests pass after fixes; 1 HIGH open (masked round-trip)", "frontend": "~85% of requested flows pass; the masked round-trip blocks the 'no retype' resubmit path"},
+  "seed_data_creation": "Isolated DB hrms_aei_test only, synthetic data. For aei-emp-6 I renamed the onboarding doc types aadhaar→aadhaar_card and pan→pan_card, inserted a photo placeholder (not_uploaded) and set onboarding status to in_progress (the photo upload then moved it to under_review). The aei-emp-6 submission went through draft→submitted→returned→verified, so employees.aei-emp-6 now has DOB, blood_group, personal_email, permanent_address, personal_phone and avatar (a Cloudinary test image). Created and then removed (by id): TEST_Hobby field 8722f906-..., TEST_ employee 37846b38-... (with its user), TEST_Office Chennai office location. Paid Leave was not touched. DB_NAME was not changed.",
+  "test_credentials": "aeiadmin / Test@12345 (hr), aeiuser / Test@12345 (employee aei-emp-6), from /app/memory/test_credentials.md",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "aei-emp-6's Additional Info is now Verified and its onboarding is under_review (read-only, so no re-upload button). To retest draft/submit or photo upload, HR must first return the submission (ai-hr-return with a remark) and the onboarding status must be reset. In the employee form, wait about 5s after it appears before typing (race bug). In Employee Management the dialogs are tabbed (Personal/Employment/Organization/System); a save needs an office location and a confirmation date, and the isolated DB has no office locations, so create a TEST_ one through POST /api/settings/office-locations and delete it afterwards.",
+  "rca of the issue": "1) Empty form: seed_fields() was defined but never wired into startup. The unit test seeded the fields directly, which hid the gap. 2) Form missing for new joinees: the policy_compliance allowlist predates the new endpoint. 3) Resubmit/correction failures: the read path masks sensitive values and the write path treats the masked string as new input, so it fails the 12-digit/PAN regex. Repro: aeiuser saves a draft with valid Aadhaar/PAN, reloads, clicks Submit, and gets a 400."
+}

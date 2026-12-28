@@ -56,6 +56,8 @@ _EMPLOYEE_ALLOW = [
     ({"GET"}, re.compile(r"^/api/employee-profile/documents(/[^/]+)*$")),
     ({"GET"}, re.compile(r"^/api/onboarding/my-status$")),
     ({"POST"}, re.compile(r"^/api/onboarding/(upload-document|submit)$")),
+    # Additional Employee Information is part of onboarding (added by testing agent)
+    ({"GET", "POST"}, re.compile(r"^/api/employee/additional-info$")),
     ({"GET"}, re.compile(r"^/api/documents/secure-url$")),
     ({"GET"}, re.compile(r"^/api/documents/view/__grant$")),
     ({"POST"}, re.compile(r"^/api/documents/compress-upload/(chunk|finish)$")),

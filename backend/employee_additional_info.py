@@ -204,6 +204,12 @@ async def save_submission(employee_id: str, emp: dict, payload: dict, submit: bo
         f = by_id.get(fid)
         if not f:
             continue  # unknown or archived field: ignored, existing value untouched
+        # A sensitive field that still carries the masked value was never edited:
+        # keep the stored encrypted number instead of failing validation on "XXXX...".
+        if _is_sensitive(f) and values.get(fid) and isinstance(raw, str):
+            stored_plain = decrypt(values[fid])
+            if raw.strip() == mask(f.get("validation") or "pan", stored_plain):
+                continue
         value = normalise(f, raw)
         if submit or (value not in (None, "")):
             err = validate(f, value)
@@ -217,10 +223,14 @@ async def save_submission(employee_id: str, emp: dict, payload: dict, submit: bo
                 if f["id"] not in values or values[f["id"]] in (None, ""):
                     errors.append(f"{f['label']} is required.")
     if errors:
-        raise HTTPException(status_code=400, detail="; ".join(sorted(set(errors))[:6]))
+        unique = sorted(set(errors))
+        detail = "; ".join(unique[:6])
+        if len(unique) > 6:
+            detail += f"; and {len(unique) - 6} more."
+        raise HTTPException(status_code=400, detail=detail)
     status = SUBMITTED if submit else DRAFT
     entry = {"action": "submitted" if submit else "draft_saved", "by": actor.get("id"),
-             "by_name": actor.get("full_name") or actor.get("username"), "at": _now().isoformat()}
+             "by_name": actor.get("full_name") or actor.get("name") or actor.get("username"), "at": _now().isoformat()}
     doc = {"employee_id": employee_id, "emp_name": emp.get("full_name"),
            "emp_code": D["emp_display_id"](emp), "department": emp.get("department"),
            "team": emp.get("team"), "status": status, "values": values,
@@ -248,10 +258,10 @@ async def return_submission(employee_id: str, reason: str, actor: dict) -> dict:
     res = await _db()[SUBS].update_one(
         {"employee_id": employee_id, "status": {"$in": [SUBMITTED, VERIFIED]}},
         {"$set": {"status": RETURNED, "returned_reason": reason,
-                  "returned_by_name": actor.get("full_name"),
+                  "returned_by_name": actor.get("full_name") or actor.get("name") or actor.get("username"),
                   "returned_at": _now().isoformat()},
          "$push": {"history": {"action": "returned", "reason": reason,
-                               "by_name": actor.get("full_name"),
+                               "by_name": actor.get("full_name") or actor.get("name") or actor.get("username"),
                                "at": _now().isoformat()}}})
     if not res.matched_count:
         raise HTTPException(status_code=400, detail="There is nothing to return.")
@@ -272,6 +282,11 @@ async def verify_submission(employee_id: str, actor: dict) -> dict:
     # Profile synchronisation FIRST — the submission is only marked Verified if it worked.
     update = {PROFILE_MAP[k]: v for k, v in values.items() if k in PROFILE_MAP}
     update["additional_info_verified_at"] = _now().isoformat()
+    # The official phone number stays HR-owned; it is only filled from the employee's
+    # contact number when the profile has none, so an existing number is never replaced.
+    emp_doc = await _db().employees.find_one({"id": employee_id}, {"_id": 0, "phone_number": 1})
+    if values.get("contact_number") and not (emp_doc or {}).get("phone_number"):
+        update["phone_number"] = values["contact_number"]
     res = await _db().employees.update_one({"id": employee_id}, {"$set": update})
     if res.matched_count != 1:
         raise HTTPException(status_code=500, detail=(
@@ -279,10 +294,10 @@ async def verify_submission(employee_id: str, actor: dict) -> dict:
             "verified. Nothing was changed."))
     await _db()[SUBS].update_one({"employee_id": employee_id}, {
         "$set": {"status": VERIFIED, "verified_by": actor.get("id"),
-                 "verified_by_name": actor.get("full_name") or actor.get("username"),
+                 "verified_by_name": actor.get("full_name") or actor.get("name") or actor.get("username"),
                  "verified_at": _now().isoformat(), "returned_reason": None},
         "$push": {"history": {"action": "verified", "by": actor.get("id"),
-                              "by_name": actor.get("full_name") or actor.get("username"),
+                              "by_name": actor.get("full_name") or actor.get("name") or actor.get("username"),
                               "at": _now().isoformat()}}})
     return await get_submission(employee_id)
 
@@ -323,7 +338,7 @@ async def export_excel(rows: list, fields: list, include_sensitive: bool) -> byt
 async def audit(actor: dict, action: str, employee_ids: list, note: str = ""):
     await _db()[AUDIT].insert_one({
         "id": str(uuid.uuid4()), "action": action, "actor_id": actor.get("id"),
-        "actor_name": actor.get("full_name") or actor.get("username"),
+        "actor_name": actor.get("full_name") or actor.get("name") or actor.get("username"),
         "actor_role": actor.get("role"), "employee_ids": employee_ids[:500],
         "employee_count": len(employee_ids), "note": note, "at": _now().isoformat()})
 
@@ -353,10 +368,11 @@ def get_router(deps: dict) -> APIRouter:
             {"employee_id": emp["id"]}, {"_id": 0, "document_type": 1, "status": 1}).to_list(50)
         uploaded = {d["document_type"] for d in docs
                     if (d.get("status") or "not_uploaded") != "not_uploaded"}
-        required = [d["type"] for d in D["required_documents"] if d.get("required")]
+        required = [d for d in D["required_documents"] if d.get("required")]
         data = await get_submission(emp["id"])
-        data["documents_submitted"] = all(t in uploaded for t in required)
-        data["pending_documents"] = [t for t in required if t not in uploaded]
+        pending = [d for d in required if d["type"] not in uploaded]
+        data["documents_submitted"] = not pending
+        data["pending_documents"] = [d["label"] for d in pending]
         return data
 
     @router.post("/employee/additional-info")
@@ -407,13 +423,19 @@ def get_router(deps: dict) -> APIRouter:
         emp = await _db().employees.find_one({"id": employee_id}, {"_id": 0})
         if not emp:
             raise HTTPException(status_code=404, detail="Employee not found")
-        out = await save_submission(employee_id, emp, body.get("values") or {}, False, current_user)
-        await _db()[SUBS].update_one({"employee_id": employee_id},
-                                     {"$set": {"status": SUBMITTED},
-                                      "$push": {"history": {"action": "edited_by_hr",
-                                                            "by_name": current_user.get("full_name"),
-                                                            "at": _now().isoformat()}}})
-        return out
+        before = await _db()[SUBS].find_one({"employee_id": employee_id}, {"_id": 0, "status": 1})
+        await save_submission(employee_id, emp, body.get("values") or {}, False, current_user)
+        # An HR correction never changes the stage of the record: a verified record stays
+        # verified, a pending one stays pending, a returned one stays returned.
+        keep = (before or {}).get("status") or SUBMITTED
+        await _db()[SUBS].update_one(
+            {"employee_id": employee_id},
+            {"$set": {"status": keep},
+             "$push": {"history": {"action": "edited_by_hr",
+                                   "by_name": current_user.get("full_name") or current_user.get("name")
+                                   or current_user.get("username"),
+                                   "at": _now().isoformat()}}})
+        return await get_submission(employee_id)
 
     @router.post("/admin/additional-info/{employee_id}/return")
     async def hr_return(employee_id: str, body: dict = Body(...),

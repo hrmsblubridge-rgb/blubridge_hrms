@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Loader2, Download, Eye, RotateCcw, ShieldCheck, Plus, Archive, Undo2 } from 'lucide-react';
@@ -34,6 +34,7 @@ export const AdditionalInfoAdmin = () => {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(null);
+  const openRef = useRef(null);
   const [detail, setDetail] = useState(null);
   const [values, setValues] = useState({});
   const [reason, setReason] = useState('');
@@ -58,6 +59,7 @@ export const AdditionalInfoAdmin = () => {
 
   const openRow = async (row, reveal = false) => {
     setOpen(row);
+    openRef.current = row;
     setReason('');
     const r = await axios.get(`${API}/admin/additional-info/${row.employee_id}`,
       { headers: getAuthHeaders(), params: { reveal } });
@@ -67,21 +69,36 @@ export const AdditionalInfoAdmin = () => {
 
   const act = async (fn, msg) => {
     setBusy(true);
-    try { await fn(); toast.success(msg); await load(); if (open) await openRow(open); }
+    try {
+      await fn();
+      toast.success(msg);
+      await load();
+      if (openRef.current) await openRow(openRef.current);
+    }
     catch (e) { toast.error(e.response?.data?.detail || 'Action failed'); }
     finally { setBusy(false); }
   };
 
   const exportXlsx = async (sensitive) => {
-    const r = await axios.get(`${API}/admin/additional-info-export`, {
-      headers: getAuthHeaders(), responseType: 'blob',
-      params: { status, search, include_sensitive: sensitive },
-    });
-    const url = URL.createObjectURL(new Blob([r.data]));
-    const a = document.createElement('a');
-    a.href = url; a.download = 'additional-information.xlsx'; a.click();
-    URL.revokeObjectURL(url);
-    toast.success(sensitive ? 'Full export downloaded (audited)' : 'Export downloaded (Aadhaar/PAN masked)');
+    try {
+      const r = await axios.get(`${API}/admin/additional-info-export`, {
+        headers: getAuthHeaders(), responseType: 'blob',
+        params: { status, search, include_sensitive: sensitive },
+      });
+      const url = URL.createObjectURL(new Blob([r.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = sensitive
+        ? 'additional-information-full.xlsx'
+        : 'additional-information-masked.xlsx';
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(sensitive ? 'Full export downloaded (audited)' : 'Export downloaded (Aadhaar/PAN masked)');
+    } catch (e) {
+      toast.error(e.response?.status === 403
+        ? 'You are not authorised to export this information.'
+        : 'The export could not be generated. Please try again.');
+    }
   };
 
   return (
@@ -220,11 +237,13 @@ export const AdditionalInfoAdmin = () => {
         </div>
       )}
 
-      <Dialog open={!!open} onOpenChange={(o) => { if (!o) { setOpen(null); setDetail(null); } }}>
+      <Dialog open={!!open} onOpenChange={(o) => { if (!o) { openRef.current = null; setOpen(null); setDetail(null); } }}>
         <DialogContent className="bg-[#fffdf7] rounded-2xl max-w-3xl max-h-[88vh] overflow-y-auto" data-testid="ai-review-dialog">
           <DialogHeader>
             <DialogTitle style={{ fontFamily: 'Outfit' }}>{open?.emp_name}</DialogTitle>
-            <DialogDescription>{open?.emp_code} · {open?.department || '—'} · {open?.status_label}</DialogDescription>
+            <DialogDescription data-testid="ai-review-status">
+              {open?.emp_code} · {open?.department || '—'} · {detail?.status_label || open?.status_label}
+            </DialogDescription>
           </DialogHeader>
           {!detail ? <Loader2 className="w-5 h-5 animate-spin text-slate-400 mx-auto my-8" /> : (
             <div className="space-y-4">
@@ -262,9 +281,9 @@ export const AdditionalInfoAdmin = () => {
                 <Button variant="outline" className="rounded-lg text-rose-700 border-rose-200" disabled={busy}
                   onClick={() => act(() => axios.post(`${API}/admin/additional-info/${open.employee_id}/return`, { reason }, { headers: getAuthHeaders() }), 'Returned for correction')}
                   data-testid="ai-hr-return"><RotateCcw className="w-4 h-4 mr-1" /> Return for correction</Button>
-                <Button className="rounded-lg bg-[#063c88] hover:bg-[#052e68]" disabled={busy}
+                {detail.status !== 'verified' && <Button className="rounded-lg bg-[#063c88] hover:bg-[#052e68]" disabled={busy}
                   onClick={() => act(() => axios.post(`${API}/admin/additional-info/${open.employee_id}/verify`, {}, { headers: getAuthHeaders() }), 'Verified and synchronised to the profile')}
-                  data-testid="ai-hr-verify"><ShieldCheck className="w-4 h-4 mr-1" /> Verify</Button>
+                  data-testid="ai-hr-verify"><ShieldCheck className="w-4 h-4 mr-1" /> Verify</Button>}
               </div>
             </div>
           )}

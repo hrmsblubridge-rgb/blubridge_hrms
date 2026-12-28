@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Loader2, Save, Send, ShieldCheck, AlertCircle } from 'lucide-react';
@@ -48,22 +48,29 @@ export const DynamicField = ({ field, value, onChange, disabled }) => {
 };
 
 /** Employee-side Additional Employee Information (dynamic, draft + submit). */
-export const AdditionalInfoForm = () => {
+export const AdditionalInfoForm = ({ refreshToken = 0 }) => {
   const { getAuthHeaders } = useAuth();
   const [data, setData] = useState(null);
   const [values, setValues] = useState({});
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const dirty = useRef(false);
+  const seq = useRef(0);
 
-  const load = useCallback(async () => {
+  // A reload never overwrites what the employee has already typed: only the first
+  // load (or a reload right after a save) seeds the inputs.
+  const load = useCallback(async (seedValues = true) => {
+    const mine = ++seq.current;
     try {
       const r = await axios.get(`${API}/employee/additional-info`, { headers: getAuthHeaders() });
+      if (mine !== seq.current) return;
       setData(r.data);
-      setValues(r.data.values || {});
-    } catch { setData(null); } finally { setLoading(false); }
+      if (seedValues && !dirty.current) setValues(r.data.values || {});
+    } catch { if (mine === seq.current) setData(null); } finally { setLoading(false); }
   }, [getAuthHeaders]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (refreshToken) load(false); }, [refreshToken, load]);
 
   const save = async (submit) => {
     setBusy(true);
@@ -71,6 +78,7 @@ export const AdditionalInfoForm = () => {
       const r = await axios.post(`${API}/employee/additional-info`,
         { values, submit }, { headers: getAuthHeaders() });
       setData((d) => ({ ...d, ...r.data }));
+      dirty.current = false;
       toast.success(submit ? 'Submitted to HR for verification' : 'Draft saved');
       load();
     } catch (e) {
@@ -104,7 +112,7 @@ export const AdditionalInfoForm = () => {
         <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-800" data-testid="ai-documents-pending">
           <AlertCircle className="w-4 h-4 mt-0.5" />
           Upload your required documents first — including the Passport-size Photograph.
-          Pending: {(data.pending_documents || []).map((d) => d.replace(/_/g, ' ')).join(', ')}
+          Pending: {(data.pending_documents || []).join(', ')}
         </div>
       )}
 
@@ -129,7 +137,7 @@ export const AdditionalInfoForm = () => {
                   {f.access === 'sensitive' && <span className="text-[10px] text-slate-400 ml-1">(encrypted)</span>}
                 </Label>
                 <DynamicField field={f} value={values[f.id]} disabled={locked}
-                  onChange={(v) => setValues((s) => ({ ...s, [f.id]: v }))} />
+                  onChange={(v) => { dirty.current = true; setValues((s) => ({ ...s, [f.id]: v })); }} />
               </div>
             ))}
           </div>

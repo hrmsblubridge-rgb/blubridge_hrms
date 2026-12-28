@@ -16,7 +16,7 @@ from motor.motor_asyncio import AsyncIOMotorClient  # noqa: E402
 
 import employee_additional_info as aei  # noqa: E402
 
-TEST_DB = "hrms_aei_test"
+TEST_DB = "hrms_aei_unit"
 EMP = {"id": "syn-emp-1", "employee_id": "SYN001", "full_name": "Synthetic Tester",
        "department": "Engineering", "email": "syn1@test.local", "is_deleted": False}
 ACTOR_HR = {"id": "syn-hr", "full_name": "Synthetic HR", "role": "hr"}
@@ -35,7 +35,8 @@ async def main():
     assert os.environ.get("EMPLOYEE_PII_KEY"), "EMPLOYEE_PII_KEY missing from the environment"
     client = AsyncIOMotorClient(os.environ["MONGO_URL"])
     db = client[TEST_DB]
-    assert db.name != os.environ.get("DB_NAME"), "refusing to run against the live database"
+    assert db.name not in ("hrms_blubridge", os.environ.get("DB_NAME") or ""), \
+        "refusing to run against the live or currently-served database"
     for c in (aei.FIELDS, aei.SUBS, aei.AUDIT, "employees", "onboarding_documents",
               "notifications", "audit_logs"):
         await db[c].delete_many({})
@@ -153,6 +154,18 @@ async def main():
     await db[aei.FIELDS].update_one({"id": "blood_group"}, {"$set": {"archived": False, "active": True}})
     check("restore keeps the same field identity",
           (await db[aei.FIELDS].find_one({"id": "blood_group"}))["id"] == new["id"])
+
+    # --- masked round-trip (the value that came back masked must not be re-validated)
+    masked_now = await aei.get_submission(EMP["id"])
+    round_trip = {**good, "aadhaar_number": masked_now["values"]["aadhaar_number"],
+                  "pan_number": masked_now["values"]["pan_number"],
+                  "fathers_name": "Tester Senior II"}
+    await aei.save_submission(EMP["id"], EMP, round_trip, False, ACTOR_HR)
+    after = await aei.get_submission(EMP["id"], reveal=True)
+    check("masked Aadhaar/PAN survive a save without re-typing",
+          after["values"]["aadhaar_number"] == "123412341234"
+          and after["values"]["pan_number"] == "ABCDE1234F"
+          and after["values"]["fathers_name"] == "Tester Senior II")
 
     # --- export
     rows = [await aei.get_submission(EMP["id"])]
