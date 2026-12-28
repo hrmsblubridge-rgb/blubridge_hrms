@@ -4430,3 +4430,46 @@ Admin **and** HR Admin, audited. Automatic generation shipped **off by default e
 P0 Enhancement 1 — passport photograph upload (onboarding document + profile sync).
 P0 Enhancement 2 — searchable Employee Management dropdowns (3 chars, 300 ms debounce, stale-response guard).
 P0 Enhancement 3 — Additional Employee Information + dynamic form builder + Excel + Aadhaar/PAN security.
+
+---
+
+## 2026-12-28 (v4) — Paid Leave: outstanding verification + two real defects fixed
+
+### Defect 1 — a stalled generation could not be recovered (Section 12F)
+If a generation died part-way the period stayed `generating` and BOTH the manual Generate
+and the next automatic tick were refused ("A generation run is still in progress").
+Fix: `_stalled_run(period)` in `paid_leave_v2.py` — a run whose status is not `in_progress`,
+or whose `started_at` is older than `STALLED_RUN_SECONDS` (900 s), is treated as stalled and
+`can_generate` becomes true again with the message "The previous run did not finish — running
+Generate again recovers it without duplicating any credit." `run_scheduled_generation` honours
+the same rule. The award unique index still guarantees a single credit.
+
+### Defect 2 — a December balance could fund January leave (Final Correction 2 / Safeguard 4)
+`need_adv` was decided purely on "balance < amount", so an employee with a December balance of 3
+applying for January leave was served from the expiring December pot. Fixes in `server.py`:
+- `_crosses_calendar_year(start_date)`; both the apply path and the employee-edit path now route a
+  next-calendar-year leave through the ADVANCE route regardless of balance.
+- `_advance_paid_context` ignores a positive balance when the target month is in the next year.
+- `ensure_year_boundary` now expires the positive carry and re-establishes the new-year
+  commitment (`available_paid_leave = -committed`) instead of writing 0.
+- `_release_paid_leave(..., leave_date=...)`: a return whose leave date belongs to an earlier
+  calendar year is recorded against that month and then expired again, so a December
+  cancellation in January corrects December and creates no spendable January carry.
+  Wired into admin reject, admin edit and employee edit.
+
+### Verification (actual, isolated)
+Paid-leave suites rerun together after the fixes: management 80, completion 52, write-pause 26,
+auto/catch-up 63, recovery+reconfirmation 46 (new) = **267**, plus read-only API 14 and
+two-phase advance settlement 10 → **291 checks, all pass**.
+Legacy API suites against a dedicated isolated runtime (`tests/iso_app_frozen.py`, frozen IST
+clock, local mongo `test_database`): advance 15/16, consider-as-paid-leave 13/14 (both remaining
+failures assert generation of a FUTURE month, which V2 intentionally refuses), payroll 32 passed
+/ 9 stale (PP→PH rename, production-dataset rows), Star V1 regression 13/13, Star V2 phase-2
+part-1 (all PASS lines) and part-2 34/34, employee star view 150/150 on `hrms_starv2_test`.
+Fixture-only repairs: `seed_paid_leave_test_data.py` now acknowledges policies for its synthetic
+users, and the advance suite clears V2 period/award rows; new `tests/ack_policies_isolated.py`.
+Browser evidence (isolated stack only): admin balances list, admin history pop-up, generation
+history, employee inline tab (desktop + 390 px).
+Live state re-checked read-only afterwards: 318 ledger rows, 0 award/period/expiry rows, 0 test
+users, `PAID_LEAVE_AUTO_GENERATION` unset. No production write, migration, deployment or
+scheduler activation.

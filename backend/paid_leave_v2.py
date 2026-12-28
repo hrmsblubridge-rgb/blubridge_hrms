@@ -71,6 +71,9 @@ def _assert_not_paused():
 
 
 STANDARD_CREDIT = 1.0
+# A generation marked in_progress for longer than this is treated as stalled and may be
+# recovered by running Generate again (the award index keeps it single-credit).
+STALLED_RUN_SECONDS = 900
 # Canonical award kind. Every standard monthly credit — main generation, the
 # newly-confirmed action and migrated legacy credits — uses this one value, so the
 # unique index covers them all; how it was issued is kept in `source`.
@@ -331,12 +334,30 @@ async def _set_period(y: int, m: int, changes: dict, push: dict = None):
     await _db().paid_leave_periods.update_one({"year": int(y), "month": int(m)}, update, upsert=True)
 
 
+def _stalled_run(period: dict) -> bool:
+    """A generation that never finished: either it recorded an unresolved outcome, or
+    its in-progress marker is older than the grace window (the process died). Such a
+    month must be recoverable — the award index still prevents a second credit."""
+    gen = period.get("generation") or {}
+    if period.get("state") != GENERATING:
+        return False
+    if gen.get("status") != "in_progress":
+        return True
+    started = str(gen.get("started_at") or "")
+    try:
+        age = (_now() - datetime.fromisoformat(started)).total_seconds()
+    except ValueError:
+        return True
+    return age > STALLED_RUN_SECONDS
+
+
 def _action_flags(period: dict, y: int, m: int, missing: int) -> dict:
     state = period.get("state", NOT_GENERATED)
     today = _today()
     future = (int(y), int(m)) > (today.year, today.month)
+    stalled = _stalled_run(period)
     flags = {
-        "can_generate": state == NOT_GENERATED and not future,
+        "can_generate": (state == NOT_GENERATED or stalled) and not future,
         "can_import": state == OPEN,
         "can_freeze": state == OPEN,
         "can_credit_new": state in (OPEN, FROZEN) and missing > 0,
@@ -355,7 +376,10 @@ def _action_flags(period: dict, y: int, m: int, missing: int) -> dict:
         for key in ("can_generate", "can_import", "can_freeze", "can_credit_new"):
             reasons[key] = LEGACY_CLOSED_MESSAGE
     elif state == GENERATING:
-        reasons["can_generate"] = "A generation run is still in progress for this month."
+        reasons["can_generate"] = ("A generation run is still in progress for this month."
+                                   if not stalled else
+                                   "The previous run did not finish — running Generate again "
+                                   "recovers it without duplicating any credit.")
         reasons["can_freeze"] = "Freeze is blocked while a generation run is unresolved."
         reasons["can_import"] = "Corrections are blocked while a generation run is unresolved."
     elif state == OPEN:
@@ -392,7 +416,8 @@ async def ensure_year_boundary(employee_id: str, emp: dict = None,
     year = _today().year
     emp = emp or await _db().employees.find_one(
         {"id": employee_id}, {"_id": 0, "id": 1, "full_name": 1, "available_paid_leave": 1,
-                              "paid_leave_expiry_year": 1})
+                              "paid_leave_expiry_year": 1, "paid_leave_advance_month": 1,
+                              "paid_leave_advance_used": 1})
     if not emp:
         return None
     marker = emp.get("paid_leave_expiry_year")
@@ -411,17 +436,26 @@ async def ensure_year_boundary(employee_id: str, emp: dict = None,
                 {"id": employee_id}, {"$set": {"paid_leave_expiry_year": year}})
             return None
     balance = _round(emp.get("available_paid_leave"))
+    if "paid_leave_advance_month" not in emp:
+        emp = {**emp, **(await _db().employees.find_one(
+            {"id": employee_id}, {"_id": 0, "paid_leave_advance_month": 1,
+                                  "paid_leave_advance_used": 1}) or {})}
+    # A commitment already reserved against a month of the NEW year must survive the
+    # boundary: the positive carry expires, the commitment is re-established.
+    adv_month = str(emp.get("paid_leave_advance_month") or "")
+    committed = _round(emp.get("paid_leave_advance_used")) if adv_month[:4] == str(year) else 0.0
     expired = balance if balance > 0 else 0.0
+    new_balance = -committed if expired > 0 else balance
     updated = await _db().employees.find_one_and_update(
         {"id": employee_id, "paid_leave_expiry_year": marker},
         {"$set": {"paid_leave_expiry_year": year,
-                  **({"available_paid_leave": 0.0} if expired > 0 else {})}},
+                  **({"available_paid_leave": new_balance} if expired > 0 else {})}},
     )
     if not updated:
         return None  # another request posted it first
     if expired > 0:
         effective = f"{year - 1}-12-31"
-        await D["write_history"](employee_id, emp.get("full_name"), balance, 0.0, "EXPIRY", None,
+        await D["write_history"](employee_id, emp.get("full_name"), balance, new_balance, "EXPIRY", None,
                                  month=12, year=year - 1,
                                  note=f"Unused paid leave expired on 31 December {year - 1} "
                                       f"(effective {effective}, processed {_now().isoformat()})")
@@ -1416,7 +1450,7 @@ async def run_scheduled_generation() -> dict:
     today = _today()
     y, m = today.year, today.month
     p = await get_period(y, m)
-    if p.get("state") != NOT_GENERATED:
+    if p.get("state") != NOT_GENERATED and not _stalled_run(p):
         return {"skipped": True, "reason": f"{_month_label(y, m)} is already {p.get('state')}",
                 "year": y, "month": m}
     if writes_paused():

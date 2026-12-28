@@ -23,6 +23,10 @@ INIT = {"fulltime2": 2.0, "fulltime0": 0.0, "halfbal": 0.5, "intern": 0.0, "advz
 def seed():
     subprocess.run(["python3", SEED, "seed"], check=True)
     db.paid_leave_generation.delete_many({"year": 2026, "month": {"$in": [10, 11]}})
+    # V2 keeps period/award records too — the fixture must clear them, otherwise the
+    # month looks already generated and advance paid leave is correctly refused.
+    db.paid_leave_periods.delete_many({"year": 2026, "month": {"$in": [10, 11]}})
+    db.paid_leave_awards.delete_many({"year": 2026, "month": {"$in": [10, 11]}})
     yield
     _cleanup_generation()
     subprocess.run(["python3", SEED, "cleanup"], check=True)
@@ -38,6 +42,10 @@ def _cleanup_generation():
             db.employees.update_one({"id": h["employee_id"]}, {"$inc": {"available_paid_leave": -1}})
         db.paid_leave_history.delete_many({"action_type": "MONTHLY_GENERATION", "year": 2026, "month": 11})
     db.paid_leave_generation.delete_many({"year": 2026, "month": {"$in": [10, 11]}})
+    # V2 keeps period/award records too — the fixture must clear them, otherwise the
+    # month looks already generated and advance paid leave is correctly refused.
+    db.paid_leave_periods.delete_many({"year": 2026, "month": {"$in": [10, 11]}})
+    db.paid_leave_awards.delete_many({"year": 2026, "month": {"$in": [10, 11]}})
 
 
 def _emp(k):

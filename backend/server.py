@@ -2803,15 +2803,35 @@ async def _reserve_paid_leave(employee_id, emp_name, amount, current_user, note=
 
 
 async def _release_paid_leave(employee_id, emp_name, amount, current_user,
-                               action_type="PAID_LEAVE_REJECTED", note=None) -> float:
-    """Return reserved days to the stored balance."""
+                               action_type="PAID_LEAVE_REJECTED", note=None,
+                               leave_date=None) -> float:
+    """Return reserved days to the stored balance.
+
+    When the returned day belongs to an EARLIER calendar year (for example a December
+    leave cancelled in January), the return is recorded against that month and then
+    expired again: the historical period is corrected, but no spendable new-year carry
+    is created, because that entitlement expired on 31 December.
+    """
     amount = round(float(amount or 0), 1)
     if amount <= 0:
         return await _get_paid_balance(employee_id)
     prev = await _get_paid_balance(employee_id)
+    head = str(leave_date or "")[:4]
+    ly = int(head) if head.isdigit() else None
+    lm = int(str(leave_date or "")[5:7]) if len(str(leave_date or "")) >= 7 else None
+    prior_year = bool(ly and ly < get_ist_now().year)
     await db.employees.update_one({"id": employee_id}, {"$inc": {"available_paid_leave": amount}})
     new = round(prev + amount, 1)
-    await _write_paid_history(employee_id, emp_name, prev, new, action_type, current_user, note=note)
+    await _write_paid_history(employee_id, emp_name, prev, new, action_type, current_user, note=note,
+                              **({"month": lm, "year": ly} if prior_year else {}))
+    if prior_year:
+        await db.employees.update_one({"id": employee_id},
+                                      {"$inc": {"available_paid_leave": -amount}})
+        await _write_paid_history(
+            employee_id, emp_name, new, prev, "EXPIRY", current_user, month=12, year=ly,
+            note=f"Returned {amount:g} day(s) belonged to {ly} and had already expired on "
+                 f"31 December {ly} — {ly} is corrected, no {ly + 1} balance is created")
+        new = prev
     return new
 
 
@@ -2850,6 +2870,13 @@ async def _month_paid_finalized(key: str) -> bool:
     return bool(rec and rec.get("state") in ("open", "frozen"))
 
 
+def _crosses_calendar_year(start_date: str) -> bool:
+    """True when the leave date belongs to a later calendar year than today (IST).
+    This year's positive balance expires on 31 December, so it can never fund it."""
+    s = str(start_date or "")[:4]
+    return s.isdigit() and int(s) > get_ist_now().year
+
+
 async def _advance_paid_context(emp: dict, start_date: str, end_date: str, leave_split: str,
                                 ignore_leave: Optional[dict] = None) -> dict:
     """Decide whether an advance (next-month) paid leave is permitted. When
@@ -2879,6 +2906,10 @@ async def _advance_paid_context(emp: dict, start_date: str, end_date: str, leave
         if ignore_leave.get("is_advance_paid_leave") and ignore_leave.get("advance_target_month") == raw_month:
             adv_used = max(0.0, adv_used - own)
     used = adv_used if raw_month == target else 0.0
+    # A leave date in the NEXT calendar year can never be funded from this year's
+    # positive balance — it expires on 31 December. Only the advance allowance applies.
+    if int(target[:4]) > get_ist_now().year and balance > 0:
+        balance = 0.0
     base = round(balance + used, 1)
     if base > 1e-9:
         return res  # positive balance -> existing normal paid-leave rules apply
@@ -10138,7 +10169,7 @@ async def admin_edit_leave(leave_id: str, data: LeaveAdminEdit, current_user: di
                 if not want_paid:
                     update["advance_settlement"] = "reversed"
             elif delta < 0:
-                await _release_paid_leave(leave["employee_id"], leave.get("emp_name"), -delta, current_user, action_type="MANUAL_ADJUSTMENT", note="Admin edit")
+                await _release_paid_leave(leave["employee_id"], leave.get("emp_name"), -delta, current_user, action_type="MANUAL_ADJUSTMENT", note="Admin edit", leave_date=leave.get("start_date"))
             update["consider_as_paid_leave"] = bool(want_paid)
             update["paid_leave_amount"] = new_amt if want_paid else None
             update["paid_leave_reservation_status"] = "reserved" if want_paid else None
@@ -10371,6 +10402,7 @@ async def reject_leave(leave_id: str, current_user: dict = Depends(get_current_u
                 await _release_paid_leave(leave["employee_id"], leave.get("emp_name"),
                                           leave.get("paid_leave_amount") or 0,
                                           current_user, action_type="PAID_LEAVE_REJECTED",
+                                          leave_date=leave.get("start_date"),
                                           note=(f"Approved leave rejected {leave.get('start_date')}"
                                                 if prev_res == "finalized" else f"Rejected {leave.get('start_date')}"))
         except Exception:
@@ -14404,7 +14436,10 @@ async def apply_employee_leave(data: EmployeeLeaveCreate, current_user: dict = D
         if not ok:
             raise HTTPException(status_code=403, detail=reason)
         paid_amount = _leave_days_count(start_date, end_date, data.leave_split)
-        if float(employee.get("available_paid_leave") or 0.0) + 1e-9 < paid_amount:
+        # A leave date in the next calendar year cannot be funded from this year's
+        # balance (it expires on 31 December), so it must go through the advance route.
+        if (_crosses_calendar_year(start_date)
+                or float(employee.get("available_paid_leave") or 0.0) + 1e-9 < paid_amount):
             adv_ctx = await _advance_paid_context(employee, start_date, end_date, data.leave_split)
             if adv_ctx["applicable"] and not adv_ctx["allowed"]:
                 raise HTTPException(status_code=400, detail=adv_ctx["message"])
@@ -14528,7 +14563,8 @@ async def update_employee_leave(leave_id: str, data: EmployeeLeaveCreate, curren
         emp_name = (emp_rec or {}).get("full_name") or emp_name
     old_adv = old_flag and bool(leave.get("is_advance_paid_leave"))
     emp_full = await db.employees.find_one({"id": employee_id, "is_deleted": {"$ne": True}}, {"_id": 0}) or {}
-    need_adv = new_flag and float(emp_full.get("available_paid_leave") or 0.0) + old_amt + 1e-9 < new_amt
+    need_adv = new_flag and (_crosses_calendar_year(data.start_date)
+                             or float(emp_full.get("available_paid_leave") or 0.0) + old_amt + 1e-9 < new_amt)
     if old_adv or need_adv:
         snap = (emp_full.get("available_paid_leave"), emp_full.get("paid_leave_advance_month"),
                 emp_full.get("paid_leave_advance_used"))
@@ -14556,7 +14592,8 @@ async def update_employee_leave(leave_id: str, data: EmployeeLeaveCreate, curren
             await _reserve_paid_leave(employee_id, emp_name, delta, current_user, note=f"Edit {data.start_date}")
         elif delta < 0:
             await _release_paid_leave(employee_id, emp_name, -delta, current_user,
-                                      action_type="MANUAL_ADJUSTMENT", note=f"Edit {data.start_date}")
+                                      action_type="MANUAL_ADJUSTMENT", note=f"Edit {data.start_date}",
+                                      leave_date=data.start_date)
     update_data["consider_as_paid_leave"] = new_flag
     update_data["paid_leave_amount"] = new_amt if new_flag else None
     update_data["paid_leave_reservation_status"] = "reserved" if new_flag else None

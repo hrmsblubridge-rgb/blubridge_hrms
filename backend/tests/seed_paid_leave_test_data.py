@@ -51,6 +51,39 @@ def seed():
             "password_updated_at": datetime.now(timezone.utc).isoformat(),
         })
         print(key, eid)
+    _acknowledge_policies()
+
+
+def _acknowledge_policies():
+    """The policy gate blocks module APIs until applicable policies are acknowledged.
+    These synthetic fixtures acknowledge everything so the paid-leave API suites can run."""
+    users = list(db.users.find({"username": {"$regex": f"^{TAG.lower()}"}},
+                               {"_id": 0, "id": 1, "employee_id": 1, "name": 1}))
+    policies = list(db.policies.find({}, {"_id": 0, "id": 1, "title": 1, "name": 1,
+                                          "version": 1, "current_version_id": 1}))
+    now = datetime.now(timezone.utc).isoformat()
+    for u in users:
+        for p in policies:
+            db.policy_acknowledgements.update_one(
+                {"user_id": u["id"], "policy_id": p["id"]},
+                {"$setOnInsert": {"id": str(uuid.uuid4()), "user_id": u["id"],
+                                  "employee_id": u.get("employee_id"),
+                                  "employee_name": u.get("name"), "employee_code": u.get("name"),
+                                  "department": "QA", "team": "QA", "role": "employee",
+                                  "policy_id": p["id"],
+                                  "policy_name": p.get("title") or p.get("name"),
+                                  "acknowledged_at": now}}, upsert=True)
+            if p.get("current_version_id"):
+                db.policy_ack_records.update_one(
+                    {"policy_id": p["id"], "policy_version_id": p["current_version_id"],
+                     "employee_id": u.get("employee_id")},
+                    {"$setOnInsert": {"id": str(uuid.uuid4()), "user_id": u["id"],
+                                      "employee_id": u.get("employee_id"),
+                                      "employee_name": u.get("name"),
+                                      "policy_id": p["id"],
+                                      "policy_version_id": p["current_version_id"],
+                                      "policy_version": p.get("version"),
+                                      "acknowledged_at": now}}, upsert=True)
 
 
 if __name__ == "__main__":
