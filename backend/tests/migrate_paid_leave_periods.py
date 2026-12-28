@@ -22,6 +22,7 @@ Nothing in any mode issues a credit, changes a balance, resets a period to
 not_generated, reopens history, or writes a freeze record.
 """
 import asyncio
+import json
 import os
 import sys
 import uuid
@@ -35,6 +36,7 @@ APPLY = "--apply" in sys.argv
 APPLY_PROD = "--apply-production" in sys.argv
 AUTHORIZED = "--i-have-authorization" in sys.argv
 OPERATOR = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--operator=")), "")
+MANIFEST = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--manifest=")), "")
 
 
 def _guard(db_name: str) -> tuple[bool, str]:
@@ -49,6 +51,9 @@ def _guard(db_name: str) -> tuple[bool, str]:
         if confirm != db_name:
             return False, ("PAID_LEAVE_MIGRATION_CONFIRM must equal the target database name "
                            f"('{db_name}') — set it in the shell for this one command only")
+        if not MANIFEST:
+            return False, ('--apply-production also requires --manifest=<the reviewed manifest '
+                           'produced by the dry run>')
         return True, f"production migration authorised by {OPERATOR}"
     if APPLY:
         if not db_name.endswith("_test"):
@@ -91,11 +96,13 @@ async def main():
     print("\n--- PERIOD MAPPING -------------------------------------------------")
     print(f"{'Period':<16}{'Existing state':<18}{'Intended state':<16}{'Credited':<10}Reason")
     plan = []
+    mapping = {}
     for row in legacy:
         y, m = int(row["year"]), int(row["month"])
         current = existing.get((y, m), {}).get("state", "legacy finalized (no period record)")
         is_current_month = (y, m) == (today.year, today.month)
         intended = plv.OPEN if is_current_month else plv.LEGACY_CLOSED
+        mapping[f"{y:04d}-{m:02d}"] = intended
         credited = await db.paid_leave_history.count_documents(
             {"year": y, "month": m,
              "action_type": {"$in": list(plv.CREDIT_ACTIONS) + ["IMPORT"]}})
@@ -130,17 +137,73 @@ async def main():
     for step in (
         "1. Deploy the new build (indexes are created at startup; no migration runs automatically).",
         "2. Verify the unique index paid_leave_awards(employee_id, year, month, kind) exists.",
-        "3. Run this script in dry-run mode and keep the mapping output.",
-        "4. Run with --apply-production: award backfill first, then the period records.",
-        "5. Re-check /period for each legacy month: the current month reads 'open', older months "
+        "3. Run this script in dry-run mode with --manifest=<path> and have the mapping reviewed.",
+        "4. Set PAID_LEAVE_WRITES_PAUSED=1 and restart the backend (entitlement writes pause; "
+        "ordinary leave processing continues).",
+        "5. Run with --apply-production --manifest=<the reviewed file>: the mapping is "
+        "re-validated against today's date and the live data first, then the award backfill "
+        "runs, and only then the period records.",
+        "6. Clear PAID_LEAVE_WRITES_PAUSED and restart the backend.",
+        "7. Re-check /period for each legacy month: the current month reads 'open', older months "
         "read 'legacy_closed', and 'awaiting credit' is a small, explainable number.",
-        "6. Only then let HR use Generate / Upload Corrections / Credit Newly Confirmed.",
+        "8. Only then let HR use Generate / Upload Corrections / Credit Newly Confirmed.",
     ):
         print("  " + step)
 
+    manifest = {
+        "generated_at": plv._now().isoformat(),
+        "as_of_date": today.isoformat(),
+        "working_month": f"{today.year:04d}-{today.month:02d}",
+        "database": db_name,
+        "mapping": mapping,
+        "backfill": {f"{y:04d}-{m:02d}": len(missing) for y, m, missing in backfill},
+    }
+
     if not may_write:
+        if MANIFEST:
+            with open(MANIFEST, "w") as fh:
+                json.dump(manifest, fh, indent=2, sort_keys=True)
+            print(f"\nManifest written for review: {MANIFEST}")
+        print("\nNOTE ON THE YEAR BOUNDARY: the mapping depends on today's date. A manifest "
+              f"reviewed as of {today.isoformat()} marks {plv._month_label(today.year, today.month)} "
+              "'open'; if the apply slips past the month end (for example into January 2027), that "
+              "month becomes 'legacy_closed' and the new month has no legacy record at all — the "
+              "validation below stops the run so the mapping can be re-reviewed. January is then "
+              "credited by the ordinary monthly Generate, not by this migration.")
         print("\nDRY RUN complete — nothing was written.")
         return 0
+
+    # --- pre-apply validation: today's recomputed mapping must equal the reviewed one
+    reviewed = {}
+    if MANIFEST:
+        with open(MANIFEST) as fh:
+            reviewed = json.load(fh)
+    diffs = []
+    if reviewed:
+        if reviewed.get("database") != db_name:
+            diffs.append(f"database: reviewed {reviewed.get('database')} -> now {db_name}")
+        if reviewed.get("working_month") != manifest["working_month"]:
+            diffs.append(f"working month: reviewed {reviewed.get('working_month')} -> now "
+                         f"{manifest['working_month']} (the run crossed a month boundary)")
+        for key in sorted(set(reviewed.get("mapping", {})) | set(mapping)):
+            a, b = reviewed.get("mapping", {}).get(key), mapping.get(key)
+            if a != b:
+                diffs.append(f"{key}: reviewed {a} -> now {b}")
+        for key in sorted(set(reviewed.get("backfill", {})) | set(manifest["backfill"])):
+            a = reviewed.get("backfill", {}).get(key, 0)
+            b = manifest["backfill"].get(key, 0)
+            if a != b:
+                diffs.append(f"{key} backfill count: reviewed {a} -> now {b}")
+    if diffs:
+        print("\nSTOPPED — the live state no longer matches the reviewed manifest:")
+        for d in diffs:
+            print("  * " + d)
+        print("Nothing was written. Re-run the dry run, have the new mapping reviewed, "
+              "and start again.")
+        return 3
+    if reviewed:
+        print(f"\nPre-apply validation passed against {MANIFEST} "
+              f"({len(mapping)} periods, as of {today.isoformat()}).")
 
     await plv.ensure_indexes(db)
     awarded = 0

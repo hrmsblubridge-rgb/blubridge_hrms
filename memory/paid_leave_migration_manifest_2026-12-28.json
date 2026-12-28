@@ -1,0 +1,20 @@
+{
+  "as_of_date": "2026-12-28",
+  "backfill": {
+    "2026-08": 31,
+    "2026-09": 31,
+    "2026-10": 31,
+    "2026-11": 27,
+    "2026-12": 28
+  },
+  "database": "hrms_blubridge",
+  "generated_at": "2026-12-28T14:06:43.788237+05:30",
+  "mapping": {
+    "2026-08": "legacy_closed",
+    "2026-09": "legacy_closed",
+    "2026-10": "legacy_closed",
+    "2026-11": "legacy_closed",
+    "2026-12": "open"
+  },
+  "working_month": "2026-12"
+}

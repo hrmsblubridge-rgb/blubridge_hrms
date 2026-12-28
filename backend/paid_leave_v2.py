@@ -18,6 +18,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import io
+import os
 import uuid
 from datetime import date, datetime
 from typing import Optional
@@ -47,6 +48,27 @@ LEGACY_CLOSED_MESSAGE = ("Closed historical period — generation and correction
 FROZEN_MESSAGE = ("Corrections frozen — monthly generation and correction uploads are locked. "
                   "Newly confirmed eligible employees may still receive their standard monthly "
                   "credit. Normal leave processing continues.")
+
+# ---- rollback write-pause switch (deployment-level, not an everyday admin control)
+# Set PAID_LEAVE_WRITES_PAUSED=1 in the backend environment and restart the backend.
+# It pauses only the paid-leave *entitlement* write paths: monthly generation,
+# newly-confirmed supplemental credits, award reconciliation recovery, correction
+# imports, freeze and lazy calendar-year expiry. Ordinary leave processing
+# (apply / reserve / approve / reject / cancel / edit) is deliberately untouched.
+PAUSE_ENV = "PAID_LEAVE_WRITES_PAUSED"
+PAUSE_MESSAGE = ("Paid-leave entitlement changes are paused for maintenance. Leave application, "
+                 "approval, rejection and cancellation continue as normal. Nothing has been lost — "
+                 "balances, awards and history are intact.")
+
+
+def writes_paused() -> bool:
+    return str(os.environ.get(PAUSE_ENV, "")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _assert_not_paused():
+    if writes_paused():
+        raise HTTPException(status_code=503, detail=PAUSE_MESSAGE)
+
 
 STANDARD_CREDIT = 1.0
 # Canonical award kind. Every standard monthly credit — main generation, the
@@ -210,6 +232,8 @@ async def reconcile_awards(y: int, m: int, current_user: dict = None) -> dict:
     intent; this replays the missing part once, so a credit is never lost and never
     duplicated (the award row itself cannot be inserted twice).
     """
+    if writes_paused():
+        return {"repaired": 0, "employee_ids": [], "paused": True}
     repaired = []
     awards = await _db().paid_leave_awards.find(
         {"year": int(y), "month": int(m), "kind": AWARD_KIND}, {"_id": 0}).to_list(20000)
@@ -308,6 +332,12 @@ def _action_flags(period: dict, y: int, m: int, missing: int) -> dict:
         "can_export": True,
     }
     reasons = {}
+    if writes_paused():
+        for key in ("can_generate", "can_import", "can_freeze", "can_credit_new"):
+            flags[key] = False
+            reasons[key] = PAUSE_MESSAGE
+        flags["reasons"] = reasons
+        return flags
     if future:
         reasons["can_generate"] = f"{_month_label(y, m)} has not started yet."
     elif state == LEGACY_CLOSED:
@@ -345,6 +375,8 @@ async def ensure_year_boundary(employee_id: str, emp: dict = None) -> Optional[d
     committed against a new-year month) are preserved. Idempotent: the posted
     year is recorded on the employee and the expiry row is keyed per year.
     """
+    if writes_paused():
+        return None  # expiry is deferred, not skipped: it posts on the next read after resume
     year = _today().year
     emp = emp or await _db().employees.find_one(
         {"id": employee_id}, {"_id": 0, "id": 1, "full_name": 1, "available_paid_leave": 1,
@@ -515,6 +547,8 @@ def get_router(deps: dict) -> APIRouter:
             "under_review_count": len(review),
             "frozen_message": FROZEN_MESSAGE if p.get("state") == FROZEN else (
                 LEGACY_CLOSED_MESSAGE if p.get("state") == LEGACY_CLOSED else None),
+            "writes_paused": writes_paused(),
+            "pause_message": PAUSE_MESSAGE if writes_paused() else None,
             **flags,
         }
 
@@ -582,6 +616,7 @@ def get_router(deps: dict) -> APIRouter:
     @router.post("/generate")
     async def generate(body: dict = Body(...), current_user: dict = Depends(get_current_user)):
         require_admin(current_user)
+        _assert_not_paused()
         y, m = int(body.get("year")), int(body.get("month"))
         _check_month(y, m)
         p = await get_period(y, m)
@@ -629,6 +664,7 @@ def get_router(deps: dict) -> APIRouter:
     async def credit_newly_confirmed(body: dict = Body(...),
                                      current_user: dict = Depends(get_current_user)):
         require_admin(current_user)
+        _assert_not_paused()
         y, m = int(body.get("year")), int(body.get("month"))
         _check_month(y, m)
         p = await get_period(y, m)
@@ -658,6 +694,7 @@ def get_router(deps: dict) -> APIRouter:
     @router.post("/freeze")
     async def freeze(body: dict = Body(...), current_user: dict = Depends(get_current_user)):
         require_admin(current_user)
+        _assert_not_paused()
         y, m = int(body.get("year")), int(body.get("month"))
         _check_month(y, m)
         p = await get_period(y, m)
@@ -974,6 +1011,7 @@ def get_router(deps: dict) -> APIRouter:
                              file: UploadFile = FastAPIFile(...),
                              current_user: dict = Depends(get_current_user)):
         require_admin(current_user)
+        _assert_not_paused()
         _check_month(year, month)
         if not (reason or "").strip():
             raise HTTPException(status_code=400, detail="A correction reason is required.")

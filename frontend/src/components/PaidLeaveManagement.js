@@ -303,6 +303,7 @@ export const PaidLeaveManagement = () => {
             ) : 'Annual report — reporting and download only. Select a single month to run monthly actions.'}
           </p>
           {period?.frozen_message && <p className="text-xs text-amber-700 mt-1" data-testid="pl-frozen-note">{period.frozen_message}</p>}
+          {period?.writes_paused && <p className="text-xs text-rose-700 mt-1 font-medium" data-testid="pl-paused-note">{period.pause_message}</p>}
         </div>
         {busy && <span className="sm:ml-auto text-xs font-medium text-[#063c88] flex items-center gap-2" data-testid="pl-busy"><Loader2 className="w-3.5 h-3.5 animate-spin" /> {busy}…</span>}
       </div>

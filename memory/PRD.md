@@ -4283,13 +4283,7 @@ never write. On the first touch of a calendar year the employee gets a `paid_lea
 marker (no balance change) unless the ledger shows the balance predates the year, in which case the
 positive part expires. **Do not call the balance handlers from a read-only production diagnostic.**
 
-### Corrected rollout (production, still UNEXECUTED)
-1. Deploy the build; confirm the unique award index exists.
-2. Dry run the migration; archive the mapping output.
-3. Freeze HR activity briefly, then run `--apply-production` (backfill first, then period records).
-4. Verify: current month `open`, older months `legacy_closed`, `awaiting credit` small and explained,
-   `under_review` zero.
-5. Release the screen to HR.
+### Corrected rollout (production, still UNEXECUTED) — superseded by the 2026-12-28 (v2) entry below
 
 ### Non-destructive rollback (replaces the earlier delete-based checklist)
 - **Never delete** `paid_leave_periods`, `paid_leave_awards`, `paid_leave_exports`,
@@ -4318,3 +4312,57 @@ positive part expires. **Do not call the balance handlers from a read-only produ
   effect (no second deduction), mobile 390px dialog verified.
 - Live restored and verified read-only afterwards: 175 employees, 0 period/award/expiry rows, no
   test users. No production write, migration or deployment.
+
+---
+
+## 2026-12-28 (v2) — Paid Leave: ledger reconciliation, write-pause rollback, dated migration manifest
+
+### 1. Reconciliation of the 10 live ledger rows (302 → 312)
+Read-only script `backend/tests/reconcile_paid_leave_ledger.py` (find/count only; server.py handlers
+are never invoked, so no lazy expiry can fire). Database during the whole window: the production
+Atlas database `hrms_blubridge` (`cluster0.jcz3bbd.mongodb.net`) — the preview backend reads/writes
+live data, which is why ordinary HR/employee use of the preview appears in the production ledger.
+All 10 rows (`changed_at >= 2026-12-27`) are attributed:
+- 9 × `PAID_LEAVE_APPROVED`, delta **0.00**, actor `admin` (role hr), on employee-submitted paid
+  leaves created days earlier (`applied_by_admin: false`): EMP0004 (04-Dec, 05-Dec), EMP0014 (26-Dec),
+  EMP0013 (14/15/16-Dec), EMP0017 (02-Dec), EMP0033 (09-Dec), EMP0026 (23-Dec). These are
+  approval *finalisations* of an already-reserved day — the new no-double-debit path.
+- 1 × `MANUAL_ADJUSTMENT` +1.0, actor `sanjay.krishna` (the employee's own account), note
+  `Edit 2026-12-25`, from `PUT /api/employee/leaves/{id}` (server.py ~14514): he edited his own
+  pending 25-Dec request off paid leave, so the held day was released. The leave now reads
+  `Optional / pending / paid=false` — consistent.
+No row came from tests (0 synthetic employees on live, no `EMP-PL*`/test user ids) and none from a
+background process (0 `MONTHLY_GENERATION`, `SUPPLEMENTAL_CREDIT`, `IMPORT` or `EXPIRY` rows; the V2
+collections exist from index bootstrap but hold 0 documents). Nothing was reversed or repaired.
+Rule going forward: preview testing uses `hrms_paidleave_test`; production diagnostics use read-only
+queries only and never call `/period`-level handlers that can post expiry.
+
+### 2. Rollback write-pause — the actual mechanism
+`PAID_LEAVE_WRITES_PAUSED=1` in the backend environment + `sudo supervisorctl restart backend`
+(deployment-level switch, no new admin control, Freeze semantics untouched).
+Paused: monthly generation, credit-newly-confirmed, correction import/confirm, freeze, award
+reconciliation recovery (`reconcile_awards` returns `paused`) and lazy calendar-year expiry
+(`ensure_year_boundary` returns `None`; the expiry is **deferred, not skipped** — it posts on the
+first balance read after resume). Admin UI shows the pause note and disables the four actions.
+Continues unchanged: apply, reserve, approve, reject, cancel, edit — all ordinary leave processing.
+Nothing is deleted: balances, ledger, awards, period states, exports, receipts and audit rows stay.
+Rollback order: pause → redeploy previous build / forward fix → `reconcile_awards` per affected
+period → resume.
+
+### 3. Dated migration manifest
+`/app/memory/paid_leave_migration_manifest_2026-12-28.json` (as of 2026-12-28, db `hrms_blubridge`):
+2026-08/09/10/11 → `legacy_closed`, 2026-12 → `open`; backfill 31/31/31/27/28 award rows.
+`--apply-production` now also requires `--manifest=<reviewed file>` and re-validates working month,
+per-period mapping and backfill counts against live data before writing; any difference prints
+`STOPPED` and writes nothing (demonstrated by simulating the Dec→Jan crossing). If the apply slips
+into January 2027, Dec 2026 becomes `legacy_closed` and January has no legacy record — January is
+credited by the ordinary monthly Generate, never by the migration.
+Order: deploy → verify award index → dry run + review → pause writes → apply (backfill first, then
+period records) → resume → verify `/period` → release to HR.
+
+### Verification
+- `tests/test_paid_leave_write_pause.py` ALL PASS (26) on `hrms_paidleave_test`.
+- Live dry run read-only; prod apply refused without a manifest; isolated rehearsal applied with
+  validation passing (periods 10/11 `legacy_closed`, 12 `open`, 9 awards `kind=standard
+  source=legacy_migration`, balances and ledger unchanged).
+- Frontend build exit 0. No production write, migration, deployment or notification.
