@@ -229,7 +229,9 @@ async def save_submission(employee_id: str, emp: dict, payload: dict, submit: bo
             detail += f"; and {len(unique) - 6} more."
         raise HTTPException(status_code=400, detail=detail)
     status = SUBMITTED if submit else DRAFT
-    entry = {"action": "submitted" if submit else "draft_saved", "by": actor.get("id"),
+    by_hr = (actor.get("role") or "") != "employee"
+    action = "submitted" if submit else ("edited_by_hr" if by_hr else "draft_saved")
+    entry = {"action": action, "by": actor.get("id"),
              "by_name": actor.get("full_name") or actor.get("name") or actor.get("username"), "at": _now().isoformat()}
     doc = {"employee_id": employee_id, "emp_name": emp.get("full_name"),
            "emp_code": D["emp_display_id"](emp), "department": emp.get("department"),
@@ -269,6 +271,17 @@ async def return_submission(employee_id: str, reason: str, actor: dict) -> dict:
     return await get_submission(employee_id)
 
 
+async def sync_profile(employee_id: str, values: dict) -> int:
+    """Pushes the verified values into the employee profile. Returns matched count."""
+    update = {PROFILE_MAP[k]: v for k, v in values.items() if k in PROFILE_MAP}
+    update["additional_info_verified_at"] = _now().isoformat()
+    emp_doc = await _db().employees.find_one({"id": employee_id}, {"_id": 0, "phone_number": 1})
+    if values.get("contact_number") and not (emp_doc or {}).get("phone_number"):
+        update["phone_number"] = values["contact_number"]
+    res = await _db().employees.update_one({"id": employee_id}, {"$set": update})
+    return res.matched_count
+
+
 async def verify_submission(employee_id: str, actor: dict) -> dict:
     sub = await _db()[SUBS].find_one({"employee_id": employee_id}, {"_id": 0})
     if not sub or sub.get("status") not in (SUBMITTED, RETURNED):
@@ -280,15 +293,10 @@ async def verify_submission(employee_id: str, actor: dict) -> dict:
         if err:
             raise HTTPException(status_code=400, detail=f"Cannot verify: {err}")
     # Profile synchronisation FIRST — the submission is only marked Verified if it worked.
-    update = {PROFILE_MAP[k]: v for k, v in values.items() if k in PROFILE_MAP}
-    update["additional_info_verified_at"] = _now().isoformat()
     # The official phone number stays HR-owned; it is only filled from the employee's
     # contact number when the profile has none, so an existing number is never replaced.
-    emp_doc = await _db().employees.find_one({"id": employee_id}, {"_id": 0, "phone_number": 1})
-    if values.get("contact_number") and not (emp_doc or {}).get("phone_number"):
-        update["phone_number"] = values["contact_number"]
-    res = await _db().employees.update_one({"id": employee_id}, {"$set": update})
-    if res.matched_count != 1:
+    matched = await sync_profile(employee_id, values)
+    if matched != 1:
         raise HTTPException(status_code=500, detail=(
             "The employee profile could not be updated, so the information has NOT been marked "
             "verified. Nothing was changed."))
@@ -428,13 +436,13 @@ def get_router(deps: dict) -> APIRouter:
         # An HR correction never changes the stage of the record: a verified record stays
         # verified, a pending one stays pending, a returned one stays returned.
         keep = (before or {}).get("status") or SUBMITTED
-        await _db()[SUBS].update_one(
-            {"employee_id": employee_id},
-            {"$set": {"status": keep},
-             "$push": {"history": {"action": "edited_by_hr",
-                                   "by_name": current_user.get("full_name") or current_user.get("name")
-                                   or current_user.get("username"),
-                                   "at": _now().isoformat()}}})
+        await _db()[SUBS].update_one({"employee_id": employee_id}, {"$set": {"status": keep}})
+        # A correction on an already verified record is pushed to the profile straight
+        # away, so the profile and the verified submission can never drift apart.
+        if keep == VERIFIED:
+            fresh = await _db()[SUBS].find_one({"employee_id": employee_id}, {"_id": 0})
+            await sync_profile(employee_id,
+                               await read_values(fresh, await active_fields(), reveal=True))
         return await get_submission(employee_id)
 
     @router.post("/admin/additional-info/{employee_id}/return")

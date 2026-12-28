@@ -61,10 +61,18 @@ export const AdditionalInfoAdmin = () => {
     setOpen(row);
     openRef.current = row;
     setReason('');
-    const r = await axios.get(`${API}/admin/additional-info/${row.employee_id}`,
-      { headers: getAuthHeaders(), params: { reveal } });
-    setDetail(r.data);
-    setValues(r.data.values || {});
+    try {
+      const r = await axios.get(`${API}/admin/additional-info/${row.employee_id}`,
+        { headers: getAuthHeaders(), params: { reveal } });
+      setDetail(r.data);
+      setValues(r.data.values || {});
+    } catch (e) {
+      toast.error(e.response?.status === 403
+        ? 'You are not authorised to view these details.'
+        : 'Could not load this submission.');
+      openRef.current = null;
+      setOpen(null);
+    }
   };
 
   const act = async (fn, msg) => {
@@ -278,9 +286,9 @@ export const AdditionalInfoAdmin = () => {
                 <Button variant="outline" className="rounded-lg" disabled={busy}
                   onClick={() => act(() => axios.put(`${API}/admin/additional-info/${open.employee_id}`, { values }, { headers: getAuthHeaders() }), 'Saved')}
                   data-testid="ai-hr-save">Save corrections</Button>
-                <Button variant="outline" className="rounded-lg text-rose-700 border-rose-200" disabled={busy}
+                {detail.status !== 'verified' && <Button variant="outline" className="rounded-lg text-rose-700 border-rose-200" disabled={busy}
                   onClick={() => act(() => axios.post(`${API}/admin/additional-info/${open.employee_id}/return`, { reason }, { headers: getAuthHeaders() }), 'Returned for correction')}
-                  data-testid="ai-hr-return"><RotateCcw className="w-4 h-4 mr-1" /> Return for correction</Button>
+                  data-testid="ai-hr-return"><RotateCcw className="w-4 h-4 mr-1" /> Return for correction</Button>}
                 {detail.status !== 'verified' && <Button className="rounded-lg bg-[#063c88] hover:bg-[#052e68]" disabled={busy}
                   onClick={() => act(() => axios.post(`${API}/admin/additional-info/${open.employee_id}/verify`, {}, { headers: getAuthHeaders() }), 'Verified and synchronised to the profile')}
                   data-testid="ai-hr-verify"><ShieldCheck className="w-4 h-4 mr-1" /> Verify</Button>}

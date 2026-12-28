@@ -14964,7 +14964,10 @@ async def get_my_onboarding_status(current_user: dict = Depends(get_current_user
             )
             doc_data = doc_record.model_dump()
             doc_data['created_at'] = doc_data['created_at'].isoformat()
-            await db.onboarding_documents.insert_one(doc_data.copy())
+            # Upsert, so concurrent status calls cannot create duplicate placeholders.
+            await db.onboarding_documents.update_one(
+                {"employee_id": employee_id, "document_type": req_doc["type"]},
+                {"$setOnInsert": doc_data.copy()}, upsert=True)
         documents = await db.onboarding_documents.find({"employee_id": employee_id}, {"_id": 0}).to_list(50)
 
     # Check if user is in onboarding flow

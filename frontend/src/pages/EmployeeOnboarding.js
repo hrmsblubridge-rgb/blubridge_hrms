@@ -210,7 +210,12 @@ const EmployeeOnboarding = () => {
     return requiredTypes.every(t => uploadedTypes.includes(t));
   };
 
-  const isReadOnly = onboardingData?.status === 'approved' || onboardingData?.status === 'under_review';
+  // Approved onboarding is always read-only. A record that is already under review is
+  // read-only too, but only once every REQUIRED document is actually in — otherwise a
+  // joinee whose first upload flipped the status could never add the remaining ones
+  // (e.g. the Passport-size Photograph).
+  const isReadOnly = onboardingData?.status === 'approved'
+    || (onboardingData?.status === 'under_review' && canSubmit());
 
   if (loading) {
     return (

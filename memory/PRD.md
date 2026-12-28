@@ -4473,3 +4473,75 @@ history, employee inline tab (desktop + 390 px).
 Live state re-checked read-only afterwards: 318 ledger rows, 0 award/period/expiry rows, 0 test
 users, `PAID_LEAVE_AUTO_GENERATION` unset. No production write, migration, deployment or
 scheduler activation.
+
+---
+
+## 2026-12-28 (v5) — Employee Management searchable dropdowns + onboarding photograph + Additional Employee Information
+
+Paid Leave was NOT touched in this cycle (no paid-leave file appears in the diff;
+`PAID_LEAVE_AUTO_GENERATION` is still unset, i.e. automatic generation stays OFF).
+
+### A. Searchable dropdowns in Employee Management (`frontend/src/components/ui/searchable-select.jsx`)
+`SearchableSelect` wraps the existing shadcn Select: a search box appears inside the
+open list, filtering starts only after **3 trimmed characters** with a **300 ms debounce**,
+matching is case-insensitive over the complete authorised option list, a stale debounce is
+cancelled, clearing the box restores every option, and the current selection, keyboard and
+mouse behaviour are unchanged. There is no free-text entry and no "Add new" — only existing
+authorised master data can be chosen.
+Wired into both the Add and the Edit Employee dialogs in `pages/Employees.js` (10 controls):
+Department (`department-select`), Team (`team-select`), Designation (`input-designation`),
+Employment Type (`employment-type-select`), Reporting Manager (`reporting-manager-select`).
+Choosing a Department still clears the Team, and the Edit dialog still excludes the employee
+being edited from the manager list.
+
+### B. Passport-size Photograph (onboarding)
+- `REQUIRED_DOCUMENTS` in `server.py` again contains `{"type": photo, "label": "Passport-size
+  Photograph", "required": True}`; the old startup routine that deleted photo documents was
+  removed, so nothing prunes photographs any more.
+- `/api/onboarding/my-status` now **backfills** placeholders for documents that became
+  required after an onboarding record was created (upsert, so parallel calls cannot duplicate
+  rows). Existing rows are never modified.
+- A successful photograph upload also becomes the employee's canonical profile photograph
+  (`employees.avatar`) and is audit-logged — one photo source, so the header, directory,
+  Employee Management and Photo Wall all show the same image. A failed upload changes nothing.
+- `components/PassportPhotoDialog.js`: JPG/JPEG/PNG only, max 2 MB, minimum 150x150, and the
+  file must actually decode as an image; then a preview with zoom and a 3:4 passport crop
+  before anything is uploaded. Cancel uploads nothing.
+- Onboarding is no longer read-only while a REQUIRED document is still missing, so a joinee
+  whose first upload flipped the record to "under review" can still add the photograph.
+
+### C. Additional Employee Information + dynamic form builder (`backend/employee_additional_info.py`)
+- Collections: `employee_info_fields`, `employee_info_submissions`, `employee_info_access_audit`.
+- 11 fields seeded once, idempotently (an administrator's later change is never reset):
+  Full Name as per Aadhaar, Personal Email, Father's Name, Permanent Address, Date of Birth,
+  Contact Number, Emergency Contact 1 (+ optional 2), Aadhaar, PAN, Blood Group.
+- Statuses: Not Submitted → Draft → Submitted / Pending Verification → Returned for Correction
+  → Verified. Employees may draft freely; a submit validates every required field; the form
+  locks while it is with HR; a return requires a remark; verification synchronises the profile
+  FIRST and only then marks the record Verified.
+- Aadhaar/PAN are **encrypted at rest** (AES-GCM, key `EMPLOYEE_PII_KEY` held in the platform
+  secret store). Everything masks by default; only Admin/HR may reveal or export full values,
+  and each reveal/export is audited without storing the value. A masked value sent back by a
+  form is recognised as "unchanged" and the encrypted original is kept.
+- Form builder (Admin/HR): add, rename, retype, reorder, mark mandatory, archive and restore.
+  Field identity and sensitivity classification never change, archived fields keep their stored
+  values, and optimistic `config_version` locking blocks conflicting concurrent edits.
+- Excel export (Admin/HR only): masked by default, a separate audited full export, headers from
+  the live field labels, formula injection neutralised, identifiers kept as text.
+- UI: `components/AdditionalInfoForm.js` (employee, on /employee/onboarding) and
+  `components/AdditionalInfoAdmin.js` (HR review + field configuration, at the bottom of
+  /onboarding-completion).
+
+### Testing
+- `backend/tests/test_additional_info.py` — 30/30 against the isolated `hrms_aei_unit` DB.
+- `backend/tests/test_additional_info_fixes_live.py` (testing agent) — 11/11 against the
+  isolated `hrms_aei_test` runtime.
+- Browser verification ran against a dedicated runtime (`DB_NAME=hrms_aei_test`, synthetic
+  seed `backend/tests/seed_aei_isolated.py`); `DB_NAME` was restored to `hrms_blubridge`
+  afterwards. Reports: `/app/test_reports/iteration_119.json`, `iteration_120.json`.
+
+### Backlog (P2)
+- Date of Birth in the Additional Information form uses the native date input rather than the
+  shadcn calendar used elsewhere.
+- HR action round-trips in the review dialog take ~5 s because the list reloads before the
+  dialog refreshes.

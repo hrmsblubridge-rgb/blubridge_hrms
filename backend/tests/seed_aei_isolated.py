@@ -81,13 +81,20 @@ async def main():
     await db.onboarding.insert_one({"id": str(uuid.uuid4()), "employee_id": "aei-emp-6",
                                     "status": "in_progress",
                                     "created_at": datetime.now().isoformat()})
-    for t in ("aadhaar", "pan", "education"):
+    for t in ("aadhaar_card", "pan_card", "education"):
         await db.onboarding_documents.insert_one({
             "id": str(uuid.uuid4()), "employee_id": "aei-emp-6", "document_type": t,
             "status": "uploaded", "file_url": "https://example.test/doc.pdf",
             "file_name": f"{t}.pdf", "uploaded_at": datetime.now().isoformat()})
 
-    print("seeded", TEST_DB, "- employees:", len(employees))
+    # The Additional Information field definitions are seeded here too, so the form is
+    # never empty straight after a re-seed (the backend only seeds them at startup).
+    import employee_additional_info as aei
+    aei.D.update({"db": db, "get_ist_now": datetime.now})
+    await aei.seed_fields()
+
+    print("seeded", TEST_DB, "- employees:", len(employees),
+          "- info fields:", await db[aei.FIELDS].count_documents({}))
     client.close()
 
 
