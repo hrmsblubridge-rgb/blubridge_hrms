@@ -489,24 +489,24 @@ async def main():
         "status": "completed", "count": 7, "performed_by_name": "Legacy HR",
         "created_at": "2026-10-01T10:00:00+05:30"})
     legacy = await plv.get_period(2026, 10)
-    check("25a a legacy generated month is reported as generated and open, never re-awarded",
-          [legacy["state"], legacy["legacy"], legacy["generation"]["credited"]], ["open", True, 7])
+    check("25a an older legacy month stays closed for corrections, never re-awarded",
+          [legacy["state"], legacy["legacy"], legacy["generation"]["credited"]],
+          ["legacy_closed", True, 7])
     status, _ = await err(ep("POST", "/generate")(body={"year": 2026, "month": 10}, current_user=HR))
     check("25b the legacy month cannot be generated again", status, 400)
     legacy_again = await plv.get_period(2026, 10)
-    check("25c reading it repeatedly does not change it", legacy_again["state"], "open")
+    check("25c reading it repeatedly does not change it", legacy_again["state"], "legacy_closed")
     await server._write_paid_history(a["id"], a["full_name"], 0.0, 1.0, "MONTHLY_GENERATION", HR,
                                      month=10, year=2026, note="legacy October credit")
     october = await ep("GET", "/newly-confirmed")(year=2026, month=10, current_user=HR)
     check("25d an employee paid by the legacy run is never offered a second credit",
           any(e["employee_id"] == a["id"] for e in october["employees"]), False)
-    supp_legacy = await ep("POST", "/credit-newly-confirmed")(body={"year": 2026, "month": 10},
-                                                              current_user=HR)
+    status, _ = await err(ep("POST", "/credit-newly-confirmed")(body={"year": 2026, "month": 10},
+                                                               current_user=HR))
     ledger_rows = await db.paid_leave_history.count_documents(
         {"employee_id": a["id"], "year": 2026, "month": 10})
-    check("25e crediting a legacy month adds nothing for previous recipients",
-          [any(f["employee_id"] == a["id"] for f in supp_legacy.get("failed", [])), ledger_rows],
-          [False, 1])
+    check("25e a closed historical month refuses supplemental credit and stays untouched",
+          [status, ledger_rows], [400, 1])
 
     emp_user = {"id": "u-emp", "role": "employee", "employee_id": a["id"]}
     office = {"id": "u-office", "role": "office_admin"}

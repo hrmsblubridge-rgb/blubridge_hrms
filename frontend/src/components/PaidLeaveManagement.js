@@ -25,6 +25,7 @@ const STATE_STYLE = {
   generating: { badge: 'bg-blue-100 text-blue-700 border-blue-200', icon: Loader2, tone: 'text-blue-600' },
   open: { badge: 'bg-emerald-100 text-emerald-700 border-emerald-200', icon: CheckCircle2, tone: 'text-emerald-600' },
   frozen: { badge: 'bg-amber-100 text-amber-700 border-amber-200', icon: Lock, tone: 'text-amber-600' },
+  legacy_closed: { badge: 'bg-slate-200 text-slate-700 border-slate-300', icon: Lock, tone: 'text-slate-600' },
   annual: { badge: 'bg-violet-100 text-violet-700 border-violet-200', icon: Info, tone: 'text-violet-600' },
 };
 
@@ -511,7 +512,7 @@ export const PaidLeaveManagement = () => {
             <table className="w-full text-[12.5px]">
               <thead className="bg-slate-50 text-slate-500 sticky top-0"><tr>
                 <th className="text-left px-3 py-2">Employee ID</th><th className="text-left px-3 py-2">Name</th>
-                <th className="text-left px-3 py-2">Confirmation Date</th><th className="text-left px-3 py-2">Entitlement</th>
+                <th className="text-left px-3 py-2">Confirmation Date</th><th className="text-left px-3 py-2">Evidence</th>
               </tr></thead>
               <tbody>
                 {(newly?.employees || []).map((e) => (
@@ -519,7 +520,7 @@ export const PaidLeaveManagement = () => {
                     <td className="px-3 py-2 text-slate-500">{e.emp_code}</td>
                     <td className="px-3 py-2 text-slate-800">{e.emp_name}</td>
                     <td className="px-3 py-2 text-slate-600">{e.confirmation_date ? formatDate(e.confirmation_date) : '—'}</td>
-                    <td className="px-3 py-2 text-slate-600">{periodLabel} · +1 day</td>
+                    <td className="px-3 py-2 text-slate-500 text-[11px]">{e.month_eligibility} · standard award: {e.award_lookup}</td>
                   </tr>
                 ))}
                 {newly && newly.employees.length === 0 && <tr><td colSpan="4" className="px-3 py-6 text-center text-slate-400">No employee is awaiting this month's credit.</td></tr>}
@@ -527,6 +528,18 @@ export const PaidLeaveManagement = () => {
               </tbody>
             </table>
           </div>
+          {newly?.review_count > 0 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-1" data-testid="pl-newly-review">
+              <p className="text-[12.5px] font-semibold text-amber-800">
+                {newly.review_count} employee(s) need review and are NOT credited by this action
+              </p>
+              {newly.needs_review.slice(0, 8).map((e) => (
+                <p key={e.employee_id} className="text-[11px] text-amber-700" data-testid={`pl-review-${e.employee_id}`}>
+                  {e.emp_name} ({e.emp_code}) · confirmed {e.confirmation_date ? formatDate(e.confirmation_date) : '—'} · {e.reason}
+                </p>
+              ))}
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" className="rounded-lg" onClick={() => setNewlyOpen(false)} disabled={!!busy}>Close</Button>
             <Button onClick={doCreditNewly} disabled={!!busy || !newly?.count}

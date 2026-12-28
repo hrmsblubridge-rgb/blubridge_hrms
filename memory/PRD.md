@@ -4239,3 +4239,82 @@ Date for Star) and Save Applicability. The employee Policies page design is unch
 ### Backlog
 - P1: execute the migration (periods + award backfill) on production under a separate approval.
 - P2: pre-existing 180px horizontal overflow on the Leave page at 390px (outside this scope).
+
+---
+
+## 2026-12-28 — Paid Leave: completion of the implementation gaps
+
+### Fixes made
+1. **Legacy period mapping corrected.** New state `legacy_closed` ("Closed historical period —
+   view only"). `get_period` maps a legacy finalized month to `open` ONLY when it is the current
+   calendar month; every older legacy month maps to `legacy_closed`: generation, correction upload,
+   Freeze and supplemental credit are all refused server-side, while report and Download Excel stay
+   available. No Freeze actor/timestamp is invented for legacy periods.
+2. **Migration procedure.** `tests/migrate_paid_leave_periods.py` now prints an explicit mapping
+   (period, existing state, intended state, credited employees, reason), the award-backfill plan and
+   the deploy ordering. Three modes: dry run (read-only, any DB), `--apply` (isolated rehearsal, the
+   `_test` guard is unchanged), and `--apply-production` which requires `--i-have-authorization`,
+   `--operator="<name>"` and `PAID_LEAVE_MIGRATION_CONFIRM=<exact database name>`. The backfill runs
+   before any period record, and until it is complete `credit_review()` reports that period's
+   employees as NEEDS REVIEW, so a legacy recipient can never be treated as uncredited.
+3. **One canonical award kind.** `AWARD_KIND = "standard"` is used by main generation, the
+   newly-confirmed action and the migration backfill; how the credit arose is kept in `source`
+   (`generate` / `supplemental` / `legacy_migration`).
+4. **Interrupted-credit recovery.** `reconcile_awards()` completes any award row older than
+   `RECOVERY_GRACE_SECONDS` whose balance/ledger effect is missing, and runs at the start of
+   generation and the supplemental action — a crash between the three writes neither loses nor
+   duplicates a credit; in-flight awards are left alone.
+5. **Year-end ordering.** `_credit()` settles the calendar-year expiry before posting the new
+   month's credit, so a January run expires December and then grants 1. Expiry records
+   `effective_date` (31 December of the expiring year) separately from `processed_at`.
+6. **Truthful closing balances.** Period closings are now derived cumulatively from the period's own
+   flows on top of a verified opening snapshot (balance minus everything the ledger explains),
+   instead of reading the last ledger row — so an accepted earlier-month correction propagates its
+   delta into later same-year periods, including frozen ones.
+7. **Supplemental eligibility evidence.** `/newly-confirmed` returns, per employee: stable id and
+   code, confirmation date, the eligibility reference date, the month-eligibility decision, the
+   standard-award lookup result and an explicit reason; ambiguous rows come back under
+   `needs_review` and are excluded from crediting. The admin dialog shows both lists.
+
+### Handlers that can trigger an expiry write
+`_get_paid_balance` (server.py) — every balance read, reservation and release path — and
+`paid_leave_v2._credit` / `reconcile_awards`. `/period`, `/report`, `/newly-confirmed` and `/export`
+never write. On the first touch of a calendar year the employee gets a `paid_leave_expiry_year`
+marker (no balance change) unless the ledger shows the balance predates the year, in which case the
+positive part expires. **Do not call the balance handlers from a read-only production diagnostic.**
+
+### Corrected rollout (production, still UNEXECUTED)
+1. Deploy the build; confirm the unique award index exists.
+2. Dry run the migration; archive the mapping output.
+3. Freeze HR activity briefly, then run `--apply-production` (backfill first, then period records).
+4. Verify: current month `open`, older months `legacy_closed`, `awaiting credit` small and explained,
+   `under_review` zero.
+5. Release the screen to HR.
+
+### Non-destructive rollback (replaces the earlier delete-based checklist)
+- **Never delete** `paid_leave_periods`, `paid_leave_awards`, `paid_leave_exports`,
+  `paid_leave_receipts`, `paid_leave_history`, balances or audit rows. They are financial and audit
+  records; the previous build simply ignores the collections it does not know.
+- **Before any new transaction:** redeploy the previous build. The migration's additions stay in
+  place, inert and harmless; no data action is required.
+- **After the feature has processed transactions:** keep the data. Stop only the affected writes —
+  set the month to `frozen` (or leave `legacy_closed`) so generation, corrections and supplemental
+  credits are refused while leave processing continues — then either redeploy the compatible previous
+  build (it reads `employees.available_paid_leave` and `paid_leave_history`, both still correct) or
+  apply a forward fix. Corrections made with the new build remain valid ledger entries.
+- **Reconciling incomplete operations:** run `reconcile_awards(year, month)` for each affected period
+  (it completes award rows whose balance/ledger effect is missing), then compare, per employee,
+  `available_paid_leave` against the ledger sum plus the opening snapshot; any period left in
+  `generating` is resolved by re-running Generate, which is idempotent through the award index.
+  Import receipts make a repeated correction file a no-op, so replays during recovery are safe.
+
+### Verification
+- `tests/test_paid_leave_management.py` ALL PASS (80) and `tests/test_paid_leave_completion.py`
+  ALL PASS (52) on the isolated DB with a controlled IST clock.
+- Migration: guard refusals demonstrated; `--apply-production` rehearsed on the isolated DB and
+  repeat-safe; dry run on live is read-only.
+- Authenticated employee browser flow: both half-day advances submitted (balance 0 → −0.5 → −1),
+  same-date and third-half refusals shown, approval reclassified the reservation with a 0.0 ledger
+  effect (no second deduction), mobile 390px dialog verified.
+- Live restored and verified read-only afterwards: 175 employees, 0 period/award/expiry rows, no
+  test users. No production write, migration or deployment.
