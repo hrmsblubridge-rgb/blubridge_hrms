@@ -75,6 +75,7 @@ import { DatePicker } from '../components/ui/date-picker';
 import { Textarea } from '../components/ui/textarea';
 import { Label } from '../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { SearchableSelect } from '../components/ui/searchable-select';
 import { Badge } from '../components/ui/badge';
 import { Switch } from '../components/ui/switch';
 import {
@@ -1595,12 +1596,10 @@ const Employees = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Employment Type</Label>
-                    <Select value={form.employment_type} onValueChange={(val) => setForm(prev => ({ ...prev, employment_type: val }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {config.employmentTypes.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.employment_type}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, employment_type: val }))}
+                      options={config.employmentTypes} triggerClassName="mt-1.5 rounded-lg"
+                      testid="employment-type-select" />
                   </div>
                   {form.employment_type !== 'Intern' && (
                     <div>
@@ -1613,12 +1612,10 @@ const Employees = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Designation <span className="text-red-500">*</span></Label>
-                    <Select value={form.designation} onValueChange={(val) => setForm(prev => ({ ...prev, designation: val }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg" data-testid="input-designation"><SelectValue placeholder="Select Designation" /></SelectTrigger>
-                      <SelectContent>
-                        {designationOptions.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.designation}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, designation: val }))}
+                      options={designationOptions} placeholder="Select Designation"
+                      triggerClassName="mt-1.5 rounded-lg" testid="input-designation" />
                   </div>
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Tier Level</Label>
@@ -1633,12 +1630,11 @@ const Employees = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Reporting Manager</Label>
-                    <Select value={form.reporting_manager_id} onValueChange={(val) => setForm(prev => ({ ...prev, reporting_manager_id: val }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg"><SelectValue placeholder="Select manager" /></SelectTrigger>
-                      <SelectContent>
-                        {allEmployees.filter(e => e.id !== selectedEmployee?.id).map(e => <SelectItem key={e.id} value={e.id}>{e.full_name}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.reporting_manager_id}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, reporting_manager_id: val }))}
+                      options={allEmployees.filter(e => e.id !== selectedEmployee?.id).map(e => ({ value: e.id, label: e.full_name }))}
+                      placeholder="Select manager" triggerClassName="mt-1.5 rounded-lg"
+                      testid="reporting-manager-select" />
                   </div>
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Work Location</Label>
@@ -1664,21 +1660,17 @@ const Employees = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Department <span className="text-red-500">*</span></Label>
-                    <Select value={form.department} onValueChange={(val) => setForm(prev => ({ ...prev, department: val, team: '' }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg"><SelectValue placeholder="Select Department" /></SelectTrigger>
-                      <SelectContent>
-                        {departmentOptions.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.department}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, department: val, team: '' }))}
+                      options={departmentOptions} placeholder="Select Department"
+                      triggerClassName="mt-1.5 rounded-lg" testid="department-select" />
                   </div>
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Team <span className="text-red-500">*</span></Label>
-                    <Select value={form.team} onValueChange={(val) => setForm(prev => ({ ...prev, team: val }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg"><SelectValue placeholder="Select Team" /></SelectTrigger>
-                      <SelectContent>
-                        {teamOptions.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.team}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, team: val }))}
+                      options={teamOptions} placeholder="Select Team"
+                      triggerClassName="mt-1.5 rounded-lg" testid="team-select" />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
@@ -1822,12 +1814,10 @@ const Employees = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Employment Type</Label>
-                    <Select value={form.employment_type} onValueChange={(val) => setForm(prev => ({ ...prev, employment_type: val }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        {config.employmentTypes.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.employment_type}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, employment_type: val }))}
+                      options={config.employmentTypes} triggerClassName="mt-1.5 rounded-lg"
+                      testid="employment-type-select" />
                   </div>
                   {form.employment_type !== 'Intern' && (
                     <div>
@@ -1840,12 +1830,10 @@ const Employees = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Designation <span className="text-red-500">*</span></Label>
-                    <Select value={form.designation} onValueChange={(val) => setForm(prev => ({ ...prev, designation: val }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg" data-testid="input-designation"><SelectValue placeholder="Select Designation" /></SelectTrigger>
-                      <SelectContent>
-                        {designationOptions.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.designation}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, designation: val }))}
+                      options={designationOptions} placeholder="Select Designation"
+                      triggerClassName="mt-1.5 rounded-lg" testid="input-designation" />
                   </div>
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Tier Level</Label>
@@ -1860,12 +1848,11 @@ const Employees = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Reporting Manager</Label>
-                    <Select value={form.reporting_manager_id} onValueChange={(val) => setForm(prev => ({ ...prev, reporting_manager_id: val }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg"><SelectValue placeholder="Select manager" /></SelectTrigger>
-                      <SelectContent>
-                        {allEmployees.filter(e => e.id !== selectedEmployee?.id).map(e => <SelectItem key={e.id} value={e.id}>{e.full_name}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.reporting_manager_id}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, reporting_manager_id: val }))}
+                      options={allEmployees.filter(e => e.id !== selectedEmployee?.id).map(e => ({ value: e.id, label: e.full_name }))}
+                      placeholder="Select manager" triggerClassName="mt-1.5 rounded-lg"
+                      testid="reporting-manager-select" />
                   </div>
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Work Location</Label>
@@ -1891,21 +1878,17 @@ const Employees = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Department <span className="text-red-500">*</span></Label>
-                    <Select value={form.department} onValueChange={(val) => setForm(prev => ({ ...prev, department: val, team: '' }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg"><SelectValue placeholder="Select Department" /></SelectTrigger>
-                      <SelectContent>
-                        {departmentOptions.map(d => <SelectItem key={d} value={d}>{d}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.department}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, department: val, team: '' }))}
+                      options={departmentOptions} placeholder="Select Department"
+                      triggerClassName="mt-1.5 rounded-lg" testid="department-select" />
                   </div>
                   <div>
                     <Label className="text-sm font-medium text-slate-700">Team <span className="text-red-500">*</span></Label>
-                    <Select value={form.team} onValueChange={(val) => setForm(prev => ({ ...prev, team: val }))}>
-                      <SelectTrigger className="mt-1.5 rounded-lg"><SelectValue placeholder="Select Team" /></SelectTrigger>
-                      <SelectContent>
-                        {teamOptions.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <SearchableSelect value={form.team}
+                      onValueChange={(val) => setForm(prev => ({ ...prev, team: val }))}
+                      options={teamOptions} placeholder="Select Team"
+                      triggerClassName="mt-1.5 rounded-lg" testid="team-select" />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">

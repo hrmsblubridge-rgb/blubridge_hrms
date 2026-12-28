@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
+import { AdditionalInfoForm } from '../components/AdditionalInfoForm';
+import { PassportPhotoDialog, validatePassportPhoto } from '../components/PassportPhotoDialog';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { viewSecureDocument } from '../lib/documentAccess';
@@ -47,7 +49,7 @@ const STATUS_CONFIG = {
 };
 
 const EmployeeOnboarding = () => {
-  const { user, token, logout, updateUser } = useAuth();
+  const { user, token, logout, updateUser, refreshAvatars } = useAuth();
   const navigate = useNavigate();
   const fileInputRef = useRef(null);
   
@@ -58,6 +60,7 @@ const EmployeeOnboarding = () => {
   const [uploading, setUploading] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [selectedDocType, setSelectedDocType] = useState(null);
+  const [pendingPhoto, setPendingPhoto] = useState(null);
 
   useEffect(() => {
     fetchOnboardingStatus();
@@ -90,36 +93,16 @@ const EmployeeOnboarding = () => {
     fileInputRef.current?.click();
   };
 
-  const handleFileUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file || !selectedDocType) return;
-
-    // Validate file
-    const maxSize = 5 * 1024 * 1024; // 5MB
-    if (file.size > maxSize) {
-      toast.error('File size must be less than 5MB');
-      return;
-    }
-
-    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-    if (!allowedTypes.includes(file.type)) {
-      toast.error('Please upload a JPG, PNG, WebP or PDF file');
-      return;
-    }
-
-    setUploading(selectedDocType);
-
+  const uploadDocument = async (fileOrBlob, fileName, docType) => {
+    setUploading(docType);
     try {
-      // Get Cloudinary signature
       const sigResponse = await axios.get(`${API}/cloudinary/signature?folder=documents`, {
         headers: { Authorization: `Bearer ${token}` }
       });
-
       const { signature, timestamp, cloud_name, api_key, folder, type } = sigResponse.data;
 
-      // Upload to Cloudinary
       const formData = new FormData();
-      formData.append('file', file);
+      formData.append('file', fileOrBlob, fileName);
       formData.append('signature', signature);
       formData.append('timestamp', timestamp);
       formData.append('api_key', api_key);
@@ -131,26 +114,62 @@ const EmployeeOnboarding = () => {
         formData
       );
 
-      // Save to backend
       await axios.post(`${API}/onboarding/upload-document`, {
-        document_type: selectedDocType,
+        document_type: docType,
         file_url: uploadResponse.data.secure_url,
         file_public_id: uploadResponse.data.public_id,
-        file_name: file.name
+        file_name: fileName
       }, {
         headers: { Authorization: `Bearer ${token}` }
       });
 
-      toast.success('Document uploaded successfully');
+      toast.success(docType === 'photo' ? 'Photograph uploaded successfully' : 'Document uploaded successfully');
       fetchOnboardingStatus();
+      if (docType === 'photo' && refreshAvatars) refreshAvatars();
     } catch (error) {
       console.error('Upload error:', error);
-      toast.error('Failed to upload document');
+      // The previously stored document/photograph is left untouched on failure.
+      toast.error(docType === 'photo'
+        ? 'Could not upload the photograph. Your previous photograph is unchanged.'
+        : 'Failed to upload document');
     } finally {
       setUploading(null);
       setSelectedDocType(null);
-      e.target.value = '';
     }
+  };
+
+  const handleFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    const docType = selectedDocType;
+    e.target.value = '';
+    if (!file || !docType) return;
+
+    if (docType === 'photo') {
+      const problem = await validatePassportPhoto(file);
+      if (problem) {
+        toast.error(problem);
+        setSelectedDocType(null);
+        return;
+      }
+      setPendingPhoto(file);
+      return;
+    }
+
+    const maxSize = 5 * 1024 * 1024; // 5MB
+    if (file.size > maxSize) {
+      toast.error('File size must be less than 5MB');
+      setSelectedDocType(null);
+      return;
+    }
+
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+    if (!allowedTypes.includes(file.type)) {
+      toast.error('Please upload a JPG, PNG, WebP or PDF file');
+      setSelectedDocType(null);
+      return;
+    }
+
+    await uploadDocument(file, file.name, docType);
   };
 
   const handleSubmitOnboarding = async () => {
@@ -205,7 +224,7 @@ const EmployeeOnboarding = () => {
         ref={fileInputRef}
         type="file"
         className="hidden"
-        accept=".jpg,.jpeg,.png,.webp,.pdf"
+        accept={selectedDocType === 'photo' ? '.jpg,.jpeg,.png' : '.jpg,.jpeg,.png,.webp,.pdf'}
         onChange={handleFileUpload}
       />
 
@@ -462,6 +481,20 @@ const EmployeeOnboarding = () => {
             )}
           </CardContent>
         </Card>
+
+        <AdditionalInfoForm />
+
+        <PassportPhotoDialog
+          file={pendingPhoto}
+          open={!!pendingPhoto}
+          busy={uploading === 'photo'}
+          onCancel={() => { setPendingPhoto(null); setSelectedDocType(null); }}
+          onConfirm={async (blob) => {
+            const name = `passport-photo-${Date.now()}.jpg`;
+            setPendingPhoto(null);
+            await uploadDocument(blob, name, 'photo');
+          }}
+        />
       </main>
     </div>
   );

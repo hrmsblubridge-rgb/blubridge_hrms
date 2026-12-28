@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { AdditionalInfoAdmin } from '../components/AdditionalInfoAdmin';
 import { useAuth } from '../contexts/AuthContext';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -429,6 +430,8 @@ const OnboardingCompletion = () => {
           </table>
         </div>
       </div>
+
+      <AdditionalInfoAdmin />
     </div>
   );
 };

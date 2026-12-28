@@ -30,6 +30,7 @@ import csv
 import openpyxl
 import settings_module
 import policy_compliance
+import employee_additional_info
 import paid_leave_v2
 
 ROOT_DIR = Path(__file__).parent
@@ -350,10 +351,10 @@ REQUIRED_DOCUMENTS = [
     {"type": DocumentType.EXPERIENCE, "label": "Experience Certificates", "required": False},
     {"type": DocumentType.OFFER_LETTER, "label": "Offer / Appointment Letter", "required": False},
     {"type": DocumentType.RELIEVING_LETTER, "label": "Relieving Letter", "required": False},
-    # NOTE (2026-05-20): Passport-size Photograph removed from onboarding —
-    # the employee's profile picture (avatar) already serves this purpose and
-    # is managed from the Employee Profile page. Old `photo` rows in
-    # `onboarding_documents` are pruned on startup (see _prune_onboarding_photo_docs).
+    # 2026-12-28: Passport-size Photograph is a required onboarding document again.
+    # A successful upload also becomes the employee's canonical profile photograph
+    # (employees.avatar), so there is still only one photo source.
+    {"type": DocumentType.PHOTO, "label": "Passport-size Photograph", "required": True},
 ]
 
 
@@ -2096,6 +2097,20 @@ async def notify_role(role: str, title: str, message: str, notif_type: str = "in
     user_ids = [u["id"] for u in users]
     if user_ids:
         await create_notification(user_ids, title, message, notif_type, link)
+
+async def _notify_employee_additional_info(employee_id: str, title: str, message: str):
+    """One in-app notification per event for the employee's own user account.
+    Never contains Aadhaar, PAN or any other sensitive value."""
+    user = await db.users.find_one({"employee_id": employee_id}, {"_id": 0, "id": 1})
+    if not user:
+        return
+    recent = await db.notifications.find_one(
+        {"user_id": user["id"], "title": title,
+         "created_at": {"$gte": (get_ist_now() - timedelta(minutes=5)).isoformat()}}, {"_id": 1})
+    if recent:
+        return  # duplicate suppression
+    await create_notification([user["id"]], title, message, "info", "/employee/onboarding")
+
 
 async def notify_roles(roles: list, title: str, message: str, notif_type: str = "info", link: str = None):
     """Send notification to all users with any of the specified roles"""
@@ -14995,7 +15010,16 @@ async def upload_onboarding_document(data: DocumentUpload, current_user: dict = 
         {"employee_id": employee_id, "document_type": data.document_type},
         {"$set": update_data}
     )
-    
+
+    # A successful Passport-size Photograph becomes the employee's canonical profile
+    # photograph (employees.avatar) — the same single source used by the profile,
+    # Employee Management, the header avatar and the directory. Only on success, so a
+    # failed upload never clears an existing photograph.
+    if data.document_type == DocumentType.PHOTO and data.file_url:
+        await db.employees.update_one({"id": employee_id}, {"$set": {"avatar": data.file_url}})
+        await log_audit(current_user["id"], "profile_photo_set", "employee", employee_id,
+                        "Passport-size photograph synchronised to the profile avatar")
+
     # Bump onboarding to IN_PROGRESS only if not already APPROVED — never
     # demote a fully-approved onboarding because of a post-approval re-upload.
     onboarding_doc = await db.onboarding.find_one({"employee_id": employee_id}, {"_id": 0, "status": 1})
@@ -21016,6 +21040,15 @@ from vigilance import get_vigilance_router, ensure_vigilance_indexes  # noqa: E4
 app.include_router(get_vigilance_router(db, get_current_user))
 
 # Paid Leave Management — period lifecycle, credit uniqueness, corrections, freeze
+app.include_router(employee_additional_info.get_router({
+    "db": db, "get_current_user": get_current_user,
+    "require_any_admin": require_any_admin,
+    "get_ist_now": get_ist_now,
+    "emp_display_id": _emp_display_id,
+    "required_documents": REQUIRED_DOCUMENTS,
+    "notify_employee": _notify_employee_additional_info,
+}))
+
 app.include_router(paid_leave_v2.get_router({
     "db": db,
     "get_current_user": get_current_user,
@@ -21406,15 +21439,9 @@ async def ensure_indexes():
     except Exception as e:
         print(f"Policy compliance sync failed: {e}")
 
-    # 2026-05-20 — Prune legacy `photo` onboarding_documents (the
-    # "Passport-size Photograph" requirement was retired in favour of the
-    # Employee Profile avatar). Idempotent: safe to re-run on every boot.
-    try:
-        res = await db.onboarding_documents.delete_many({"document_type": "photo"})
-        if res.deleted_count:
-            print(f"Pruned {res.deleted_count} legacy onboarding `photo` document(s)")
-    except Exception as e:
-        print(f"Onboarding photo prune failed: {e}")
+    # 2026-12-28 — The legacy startup prune of `photo` onboarding_documents has been
+    # REMOVED. Passport-size Photograph is a required document again, and no startup
+    # routine may delete employee photographs or their document rows.
 
     # Password reset tokens — unique on token + TTL on expires_at
     try:

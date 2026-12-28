@@ -1,0 +1,275 @@
+import { useState, useEffect, useCallback } from 'react';
+import axios from 'axios';
+import { toast } from 'sonner';
+import { Loader2, Download, Eye, RotateCcw, ShieldCheck, Plus, Archive, Undo2 } from 'lucide-react';
+import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { Label } from './ui/label';
+import { Badge } from './ui/badge';
+import { Textarea } from './ui/textarea';
+import { Checkbox } from './ui/checkbox';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
+import { useAuth } from '../contexts/AuthContext';
+import { DynamicField } from './AdditionalInfoForm';
+
+const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
+const TONE = {
+  not_submitted: 'bg-slate-100 text-slate-600 border-slate-200',
+  draft: 'bg-blue-50 text-blue-700 border-blue-200',
+  submitted: 'bg-amber-50 text-amber-700 border-amber-200',
+  returned: 'bg-rose-50 text-rose-700 border-rose-200',
+  verified: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+};
+const TYPES = ['text', 'textarea', 'number', 'email', 'phone', 'date', 'dropdown', 'checkbox'];
+
+/** HR/Admin: review, edit, return and verify Additional Employee Information,
+ *  plus the dynamic field configuration. Reuses the existing table/modal design. */
+export const AdditionalInfoAdmin = () => {
+  const { getAuthHeaders } = useAuth();
+  const [rows, setRows] = useState([]);
+  const [fields, setFields] = useState([]);
+  const [allFields, setAllFields] = useState([]);
+  const [status, setStatus] = useState('all');
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [values, setValues] = useState({});
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [newField, setNewField] = useState({ label: '', type: 'text', required: false });
+  const [showBuilder, setShowBuilder] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [a, b] = await Promise.all([
+        axios.get(`${API}/admin/additional-info`, { headers: getAuthHeaders(), params: { status, search } }),
+        axios.get(`${API}/admin/additional-info-fields`, { headers: getAuthHeaders() }),
+      ]);
+      setRows(a.data.rows || []);
+      setFields(a.data.fields || []);
+      setAllFields(b.data.fields || []);
+    } catch { setRows([]); } finally { setLoading(false); }
+  }, [getAuthHeaders, status, search]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const openRow = async (row, reveal = false) => {
+    setOpen(row);
+    setReason('');
+    const r = await axios.get(`${API}/admin/additional-info/${row.employee_id}`,
+      { headers: getAuthHeaders(), params: { reveal } });
+    setDetail(r.data);
+    setValues(r.data.values || {});
+  };
+
+  const act = async (fn, msg) => {
+    setBusy(true);
+    try { await fn(); toast.success(msg); await load(); if (open) await openRow(open); }
+    catch (e) { toast.error(e.response?.data?.detail || 'Action failed'); }
+    finally { setBusy(false); }
+  };
+
+  const exportXlsx = async (sensitive) => {
+    const r = await axios.get(`${API}/admin/additional-info-export`, {
+      headers: getAuthHeaders(), responseType: 'blob',
+      params: { status, search, include_sensitive: sensitive },
+    });
+    const url = URL.createObjectURL(new Blob([r.data]));
+    const a = document.createElement('a');
+    a.href = url; a.download = 'additional-information.xlsx'; a.click();
+    URL.revokeObjectURL(url);
+    toast.success(sensitive ? 'Full export downloaded (audited)' : 'Export downloaded (Aadhaar/PAN masked)');
+  };
+
+  return (
+    <div className="space-y-5 mt-8" data-testid="additional-info-admin">
+      <div className="card-premium overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-end gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900" style={{ fontFamily: 'Outfit' }}>
+              Additional Employee Information
+            </h3>
+            <p className="text-xs text-slate-500">Review, correct, return or verify employee submissions.</p>
+          </div>
+          <div className="flex flex-wrap items-end gap-2 ml-auto">
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search employee"
+              className="rounded-lg h-9 w-48" data-testid="ai-admin-search" />
+            <Select value={status} onValueChange={setStatus}>
+              <SelectTrigger className="rounded-lg h-9 w-48" data-testid="ai-admin-status"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="draft">Draft</SelectItem>
+                <SelectItem value="submitted">Submitted / Pending Verification</SelectItem>
+                <SelectItem value="returned">Returned for Correction</SelectItem>
+                <SelectItem value="verified">Verified</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button variant="outline" className="rounded-lg h-9" onClick={() => exportXlsx(false)} data-testid="ai-export">
+              <Download className="w-4 h-4 mr-2" /> Excel
+            </Button>
+            <Button variant="outline" className="rounded-lg h-9" onClick={() => exportXlsx(true)} data-testid="ai-export-full">
+              <Download className="w-4 h-4 mr-2" /> Excel with full Aadhaar/PAN
+            </Button>
+            <Button variant="outline" className="rounded-lg h-9" onClick={() => setShowBuilder((v) => !v)} data-testid="ai-toggle-builder">
+              Field configuration
+            </Button>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-[13px]" data-testid="ai-admin-table">
+            <thead className="bg-slate-50 text-slate-600">
+              <tr>
+                <th className="px-3 py-2 text-left">Employee</th>
+                <th className="px-3 py-2 text-left">Department</th>
+                <th className="px-3 py-2 text-left">Status</th>
+                <th className="px-3 py-2 text-left">Aadhaar</th>
+                <th className="px-3 py-2 text-left">PAN</th>
+                <th className="px-3 py-2 text-center">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading && <tr><td colSpan="6" className="px-3 py-8 text-center text-slate-400"><Loader2 className="w-4 h-4 animate-spin inline" /></td></tr>}
+              {!loading && rows.length === 0 && <tr><td colSpan="6" className="px-3 py-8 text-center text-slate-400" data-testid="ai-admin-empty">No submissions yet</td></tr>}
+              {!loading && rows.map((r) => (
+                <tr key={r.employee_id} className="hover:bg-slate-50" data-testid={`ai-row-${r.employee_id}`}>
+                  <td className="px-3 py-2"><span className="font-medium text-slate-800">{r.emp_name}</span>
+                    <span className="block text-[11px] text-slate-400">{r.emp_code}</span></td>
+                  <td className="px-3 py-2 text-slate-600">{r.department || '—'}</td>
+                  <td className="px-3 py-2"><Badge className={`${TONE[r.status]} text-[11px]`}>{r.status_label}</Badge></td>
+                  <td className="px-3 py-2 text-slate-500 font-mono text-[11px]">{r.values?.aadhaar_number || '—'}</td>
+                  <td className="px-3 py-2 text-slate-500 font-mono text-[11px]">{r.values?.pan_number || '—'}</td>
+                  <td className="px-3 py-2 text-center">
+                    <Button size="sm" variant="outline" className="rounded-lg h-8" onClick={() => openRow(r)} data-testid={`ai-review-${r.employee_id}`}>Review</Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {showBuilder && (
+        <div className="card-premium p-4 sm:p-5" data-testid="ai-form-builder">
+          <h4 className="text-sm font-semibold text-slate-800 mb-3">Additional Information field configuration</h4>
+          <div className="flex flex-wrap items-end gap-2 mb-4">
+            <div><Label className="text-xs">Field label</Label>
+              <Input value={newField.label} onChange={(e) => setNewField({ ...newField, label: e.target.value })}
+                className="rounded-lg h-9 w-56" data-testid="ai-new-field-label" /></div>
+            <div><Label className="text-xs">Type</Label>
+              <Select value={newField.type} onValueChange={(v) => setNewField({ ...newField, type: v })}>
+                <SelectTrigger className="rounded-lg h-9 w-40" data-testid="ai-new-field-type"><SelectValue /></SelectTrigger>
+                <SelectContent>{TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
+              </Select></div>
+            <label className="flex items-center gap-2 text-xs text-slate-600 h-9">
+              <Checkbox checked={newField.required} onCheckedChange={(v) => setNewField({ ...newField, required: !!v })}
+                data-testid="ai-new-field-required" /> Mandatory
+            </label>
+            <Button className="rounded-lg h-9 bg-[#063c88]" disabled={busy || !newField.label.trim()}
+              onClick={() => act(() => axios.post(`${API}/admin/additional-info-fields`, newField, { headers: getAuthHeaders() })
+                .then(() => setNewField({ label: '', type: 'text', required: false })), 'Field added')}
+              data-testid="ai-add-field"><Plus className="w-4 h-4 mr-1" /> Add field</Button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[12px]" data-testid="ai-fields-table">
+              <thead className="bg-slate-50 text-slate-600"><tr>
+                <th className="px-3 py-2 text-left">Label</th><th className="px-3 py-2 text-left">Type</th>
+                <th className="px-3 py-2 text-center">Mandatory</th><th className="px-3 py-2 text-center">Order</th>
+                <th className="px-3 py-2 text-left">State</th><th className="px-3 py-2 text-center">Action</th>
+              </tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {allFields.map((f) => (
+                  <tr key={f.id} data-testid={`ai-field-row-${f.id}`}>
+                    <td className="px-3 py-2">
+                      <Input defaultValue={f.label} className="h-8 rounded-lg text-[12px]"
+                        onBlur={(e) => e.target.value !== f.label && act(() => axios.put(
+                          `${API}/admin/additional-info-fields/${f.id}`,
+                          { label: e.target.value, config_version: f.config_version }, { headers: getAuthHeaders() }), 'Label updated')}
+                        data-testid={`ai-field-label-${f.id}`} />
+                    </td>
+                    <td className="px-3 py-2 text-slate-600">{f.type}{f.access === 'sensitive' && <Badge className="ml-2 bg-rose-50 text-rose-700 border-rose-200 text-[10px]">restricted</Badge>}</td>
+                    <td className="px-3 py-2 text-center">
+                      <Checkbox checked={!!f.required} data-testid={`ai-field-required-${f.id}`}
+                        onCheckedChange={(v) => act(() => axios.put(`${API}/admin/additional-info-fields/${f.id}`,
+                          { required: !!v, config_version: f.config_version }, { headers: getAuthHeaders() }), 'Updated')} />
+                    </td>
+                    <td className="px-3 py-2 text-center text-slate-500">{f.order}</td>
+                    <td className="px-3 py-2">{f.archived
+                      ? <Badge className="bg-slate-100 text-slate-500 border-slate-200 text-[10px]">Archived</Badge>
+                      : <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">Active</Badge>}</td>
+                    <td className="px-3 py-2 text-center">
+                      {f.archived
+                        ? <Button size="sm" variant="outline" className="rounded-lg h-7" data-testid={`ai-restore-${f.id}`}
+                          onClick={() => act(() => axios.post(`${API}/admin/additional-info-fields/${f.id}/restore`, {}, { headers: getAuthHeaders() }), 'Field restored')}>
+                          <Undo2 className="w-3 h-3 mr-1" /> Restore</Button>
+                        : <Button size="sm" variant="outline" className="rounded-lg h-7" data-testid={`ai-archive-${f.id}`}
+                          onClick={() => act(() => axios.delete(`${API}/admin/additional-info-fields/${f.id}`, { headers: getAuthHeaders() }), 'Field archived — employee values kept')}>
+                          <Archive className="w-3 h-3 mr-1" /> Archive</Button>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-[11px] text-slate-500 mt-3">
+            Archiving hides a field from new forms; every stored employee value, submission and audit entry is retained.
+            Renaming or retyping a field keeps its identity, so existing values stay attached.
+          </p>
+        </div>
+      )}
+
+      <Dialog open={!!open} onOpenChange={(o) => { if (!o) { setOpen(null); setDetail(null); } }}>
+        <DialogContent className="bg-[#fffdf7] rounded-2xl max-w-3xl max-h-[88vh] overflow-y-auto" data-testid="ai-review-dialog">
+          <DialogHeader>
+            <DialogTitle style={{ fontFamily: 'Outfit' }}>{open?.emp_name}</DialogTitle>
+            <DialogDescription>{open?.emp_code} · {open?.department || '—'} · {open?.status_label}</DialogDescription>
+          </DialogHeader>
+          {!detail ? <Loader2 className="w-5 h-5 animate-spin text-slate-400 mx-auto my-8" /> : (
+            <div className="space-y-4">
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" className="rounded-lg" onClick={() => openRow(open, true)} data-testid="ai-reveal">
+                  <Eye className="w-3.5 h-3.5 mr-1" /> Reveal full Aadhaar / PAN
+                </Button>
+                {detail.sensitive_masked === false && <Badge className="bg-rose-50 text-rose-700 border-rose-200 text-[11px]">Full values shown — this reveal is audited</Badge>}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(detail.fields || []).map((f) => (
+                  <div key={f.id} className={f.type === 'textarea' ? 'sm:col-span-2' : ''}>
+                    <Label className="text-xs font-medium text-slate-700">{f.label}{f.required && <span className="text-red-500"> *</span>}</Label>
+                    <DynamicField field={f} value={values[f.id]} onChange={(v) => setValues((s) => ({ ...s, [f.id]: v }))} />
+                  </div>
+                ))}
+              </div>
+              {(detail.archived_fields || []).length > 0 && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3" data-testid="ai-archived-values">
+                  <p className="text-[11px] font-medium text-slate-600 mb-1">Archived fields (historical values retained)</p>
+                  {detail.archived_fields.map((f) => (
+                    <p key={f.id} className="text-[11px] text-slate-500">{f.label}: {String(detail.values[f.id] ?? '—')}</p>
+                  ))}
+                </div>
+              )}
+              <div>
+                <Label className="text-xs font-medium text-slate-700">Correction remark (required to return)</Label>
+                <Textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2}
+                  className="mt-1.5 rounded-lg" data-testid="ai-return-reason" />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" className="rounded-lg" disabled={busy}
+                  onClick={() => act(() => axios.put(`${API}/admin/additional-info/${open.employee_id}`, { values }, { headers: getAuthHeaders() }), 'Saved')}
+                  data-testid="ai-hr-save">Save corrections</Button>
+                <Button variant="outline" className="rounded-lg text-rose-700 border-rose-200" disabled={busy}
+                  onClick={() => act(() => axios.post(`${API}/admin/additional-info/${open.employee_id}/return`, { reason }, { headers: getAuthHeaders() }), 'Returned for correction')}
+                  data-testid="ai-hr-return"><RotateCcw className="w-4 h-4 mr-1" /> Return for correction</Button>
+                <Button className="rounded-lg bg-[#063c88] hover:bg-[#052e68]" disabled={busy}
+                  onClick={() => act(() => axios.post(`${API}/admin/additional-info/${open.employee_id}/verify`, {}, { headers: getAuthHeaders() }), 'Verified and synchronised to the profile')}
+                  data-testid="ai-hr-verify"><ShieldCheck className="w-4 h-4 mr-1" /> Verify</Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+};
