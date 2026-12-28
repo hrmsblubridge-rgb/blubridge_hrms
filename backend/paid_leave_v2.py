@@ -78,7 +78,14 @@ AWARD_KIND = "standard"
 # An award row younger than this may still belong to an operation that is in flight,
 # so recovery leaves it alone; anything older is treated as interrupted.
 RECOVERY_GRACE_SECONDS = 120
-CREDIT_ACTIONS = ("MONTHLY_GENERATION", "SUPPLEMENTAL_CREDIT")
+PREVIOUS_MONTH_ACTION = "PREVIOUS_MONTH_CREDIT"
+CREDIT_ACTIONS = ("MONTHLY_GENERATION", "SUPPLEMENTAL_CREDIT", PREVIOUS_MONTH_ACTION)
+# Award sources. The award identity (employee_id, year, month, kind=standard) is
+# shared by all of them; only the source differs.
+SOURCE_LABEL = {"generate": "Monthly generation (manual)", "automatic": "Monthly generation (automatic)",
+                "supplemental": "Newly confirmed — supplemental credit",
+                "catchup": "Missed first eligible month — same-year catch-up",
+                "legacy_migration": "Migrated legacy credit"}
 RETURN_ACTIONS = ("PAID_LEAVE_REJECTED", "PAID_LEAVE_CANCELLED", "PAID_LEAVE_RELEASED")
 RESERVE_ACTIONS = ("PAID_LEAVE_RESERVED", "PAID_LEAVE_ADVANCE_RESERVED")
 
@@ -154,7 +161,7 @@ async def _awarded_ids(y: int, m: int) -> set:
         # an employee the legacy run already paid.
         legacy_rows = await _db().paid_leave_history.find(
             {"year": int(y), "month": int(m),
-             "action_type": {"$in": ["MONTHLY_GENERATION", "IMPORT", "SUPPLEMENTAL_CREDIT"]}},
+             "action_type": {"$in": list(CREDIT_ACTIONS) + ["IMPORT"]}},
             {"_id": 0, "employee_id": 1}).to_list(20000)
         ids |= {r["employee_id"] for r in legacy_rows}
     return ids
@@ -225,14 +232,18 @@ async def credit_review(y: int, m: int) -> tuple[list, list]:
     return ready, review
 
 
-async def reconcile_awards(y: int, m: int, current_user: dict = None) -> dict:
+async def reconcile_awards(y: int, m: int, current_user: dict = None, controlled: bool = False) -> dict:
     """Complete any credit whose award row exists without its balance/ledger effect.
+
+    `controlled=True` is the authorised maintenance recovery path: it runs even while
+    ordinary paid-leave writes are paused, and is reachable only from the operator
+    script (no HTTP route passes it), so the pause is never bypassed by app traffic.
 
     An interruption between the three writes leaves the award row as the record of
     intent; this replays the missing part once, so a credit is never lost and never
     duplicated (the award row itself cannot be inserted twice).
     """
-    if writes_paused():
+    if writes_paused() and not controlled:
         return {"repaired": 0, "employee_ids": [], "paused": True}
     repaired = []
     awards = await _db().paid_leave_awards.find(
@@ -254,7 +265,7 @@ async def reconcile_awards(y: int, m: int, current_user: dict = None) -> dict:
         emp = await _db().employees.find_one({"id": aw["employee_id"]}, {"_id": 0})
         if not emp:
             continue
-        await ensure_year_boundary(aw["employee_id"], emp)
+        await ensure_year_boundary(aw["employee_id"], emp, controlled=controlled)
         emp = await _db().employees.find_one({"id": aw["employee_id"]}, {"_id": 0})
         prev = _round(emp.get("available_paid_leave"))
         await _db().employees.update_one({"id": aw["employee_id"]},
@@ -367,7 +378,8 @@ def _action_flags(period: dict, y: int, m: int, missing: int) -> dict:
 # --------------------------------------------------------------------------
 # Calendar-year expiry (idempotent, calendar driven — never admin driven)
 # --------------------------------------------------------------------------
-async def ensure_year_boundary(employee_id: str, emp: dict = None) -> Optional[dict]:
+async def ensure_year_boundary(employee_id: str, emp: dict = None,
+                               controlled: bool = False) -> Optional[dict]:
     """Expire unused POSITIVE entitlement left from an earlier calendar year.
 
     Runs on the first balance read of the new year for that employee, so expiry
@@ -375,7 +387,7 @@ async def ensure_year_boundary(employee_id: str, emp: dict = None) -> Optional[d
     committed against a new-year month) are preserved. Idempotent: the posted
     year is recorded on the employee and the expiry row is keyed per year.
     """
-    if writes_paused():
+    if writes_paused() and not controlled:
         return None  # expiry is deferred, not skipped: it posts on the next read after resume
     year = _today().year
     emp = emp or await _db().employees.find_one(
@@ -455,7 +467,7 @@ async def _employee_flows(employee_id: str, current_balance: float = None) -> di
         b = buckets.setdefault(key, _blank_bucket())
         amt = _round(r.get("change_amount"))
         action = r.get("action_type") or ""
-        if action == "MONTHLY_GENERATION":
+        if action in ("MONTHLY_GENERATION", PREVIOUS_MONTH_ACTION):
             b["standard_credit"] += amt
         elif action == "SUPPLEMENTAL_CREDIT":
             b["supplemental_credit"] += amt
@@ -502,6 +514,366 @@ def _carry(buckets: dict, upto: tuple[int, int]) -> float:
     if upto[0] > last[0]:
         return 0.0  # positive entitlement never crosses the calendar year
     return _round(buckets[last]["closing"] or 0.0)
+
+
+# --------------------------------------------------------------------------
+# Effective availability (read-only; enforces the calendar-year boundary even when
+# the expiry ledger row has not been posted yet — e.g. while writes are paused)
+# --------------------------------------------------------------------------
+async def effective_available(employee_id: str, emp: dict = None) -> float:
+    """Spendable paid leave right now. A positive balance that belongs to an earlier
+    calendar year is NOT spendable, whether or not its EXPIRY row has been written.
+    Negative balances (an advance already committed against a new-year month) are
+    returned unchanged. Performs no write of any kind."""
+    emp = emp or await _db().employees.find_one(
+        {"id": employee_id}, {"_id": 0, "available_paid_leave": 1, "paid_leave_expiry_year": 1})
+    bal = _round((emp or {}).get("available_paid_leave"))
+    if bal <= 0:
+        return bal
+    year = _today().year
+    marker = (emp or {}).get("paid_leave_expiry_year")
+    if marker is not None:
+        return 0.0 if int(marker or 0) < year else bal
+    last = await _db().paid_leave_history.find_one(
+        {"employee_id": employee_id}, {"_id": 0, "changed_at": 1}, sort=[("changed_at", -1)])
+    last_year = int(str((last or {}).get("changed_at") or "")[:4] or year)
+    return 0.0 if last_year < year else bal
+
+
+# --------------------------------------------------------------------------
+# Mandatory same-year catch-up for a missed FIRST eligible month
+# --------------------------------------------------------------------------
+def _parse_date(v) -> Optional[date]:
+    s = str(v or "")[:10]
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+async def catchup_review(y: int, m: int) -> tuple[list, list]:
+    """(ready, needs_review) for employees whose verified first eligible month was the
+    immediately preceding month of the SAME calendar year and who never received that
+    month's standard award. January runs return nothing (Option A — a missed December
+    entitlement is never turned into spendable January leave)."""
+    if int(m) == 1:
+        return [], []
+    py, pm = int(y), int(m) - 1
+    eligible, _ = await eligible_employees(y, m)
+    prev = await get_period(py, pm)
+    awarded = await _awarded_ids(py, pm)
+    prev_awards = await _db().paid_leave_awards.count_documents(
+        {"year": py, "month": pm, "kind": AWARD_KIND})
+    prev_ledger = await _db().paid_leave_history.count_documents(
+        {"year": py, "month": pm, "action_type": {"$in": list(CREDIT_ACTIONS) + ["IMPORT"]}})
+    ready, review = [], []
+    for e in eligible:
+        cd = _parse_date(e.get("confirmation_date"))
+        if not cd or (cd.year, cd.month) != (py, pm):
+            continue  # the previous month was not this employee's first eligible month
+        if e["id"] in awarded:
+            continue  # already credited for that month — never credited twice
+        base = {"employee_id": e["id"], "emp_code": D["emp_display_id"](e),
+                "emp_name": e.get("full_name"), "team": e.get("team"),
+                "department": e.get("department"),
+                "confirmation_date": e.get("confirmation_date"),
+                "entitlement_month": f"{py:04d}-{pm:02d}",
+                "entitlement_label": _month_label(py, pm), "award_lookup": "none"}
+        if prev.get("state") in (NOT_GENERATED, GENERATING):
+            base["reason"] = (f"{_month_label(py, pm)} has no completed generation, so this is a "
+                              "generation gap to review, not a missed first-month credit")
+            review.append(base)
+        elif prev.get("state") == LEGACY_CLOSED:
+            base["reason"] = (f"{_month_label(py, pm)} is a closed historical period — a missing "
+                              "credit there needs a reviewed adjustment")
+            review.append(base)
+        elif prev_ledger and not prev_awards:
+            base["reason"] = (f"Legacy award backfill has not run for {_month_label(py, pm)}, so the "
+                              "absence of an award row is not evidence of a missed credit")
+            review.append(base)
+        else:
+            base["reason"] = (f"Confirmed on {e.get('confirmation_date')} after {_month_label(py, pm)} "
+                              f"was generated and never credited for it — settles with this run")
+            ready.append(base | {"employee": e})
+    return ready, review
+
+
+# --------------------------------------------------------------------------
+# Standard credit (one award per employee-month, whatever the source)
+# --------------------------------------------------------------------------
+async def _credit(employees: list, y: int, m: int, source: str, current_user: dict,
+                  operation_id: str, note: str) -> dict:
+    """Issue the standard +1 once per employee-month. The unique index on
+    (employee_id, year, month, kind) is the authority, so repeated clicks, a lost
+    response, the automatic run, the supplemental action, the catch-up and a
+    concurrent admin can never produce a second credit."""
+    action = {"supplemental": "SUPPLEMENTAL_CREDIT",
+              "catchup": PREVIOUS_MONTH_ACTION}.get(source, "MONTHLY_GENERATION")
+    credited, already, failed = 0, 0, []
+    for e in employees:
+        # Revalidate against live data immediately before writing.
+        ref = min(_today(), _month_last_day(y, m))
+        fresh = await _db().employees.find_one({"id": e["id"], "is_deleted": {"$ne": True}}, {"_id": 0})
+        ok, reason = D["is_confirmed_fulltime"](fresh or {}, ref)
+        if not fresh or not ok or (fresh.get("employee_status") or "") != D["ACTIVE_STATUS"]:
+            failed.append({"employee_id": e["id"], "emp_name": e.get("full_name"),
+                           "reason": reason or "Employee is not Active"})
+            continue
+        try:
+            await _db().paid_leave_awards.insert_one({
+                "id": str(uuid.uuid4()), "employee_id": e["id"], "year": int(y), "month": int(m),
+                "kind": AWARD_KIND, "source": source, "amount": STANDARD_CREDIT,
+                "operation_id": operation_id, "emp_name": fresh.get("full_name"),
+                "confirmation_date": fresh.get("confirmation_date"),
+                "created_by": (current_user or {}).get("id"),
+                "created_at": _now().isoformat(),
+            })
+        except Exception as exc:  # duplicate key → already credited
+            if "duplicate" in str(exc).lower() or "E11000" in str(exc):
+                already += 1
+                continue
+            failed.append({"employee_id": e["id"], "emp_name": fresh.get("full_name"),
+                           "reason": "Credit could not be recorded"})
+            continue
+        prev = _round(fresh.get("available_paid_leave"))
+        # Calendar-year expiry is settled before the new month's credit lands, so a
+        # January run cannot carry an expired December balance forward.
+        if await ensure_year_boundary(e["id"], fresh):
+            refreshed = await _db().employees.find_one(
+                {"id": e["id"]}, {"_id": 0, "available_paid_leave": 1})
+            prev = _round((refreshed or {}).get("available_paid_leave"))
+        await _db().employees.update_one({"id": e["id"]},
+                                         {"$inc": {"available_paid_leave": STANDARD_CREDIT}})
+        await D["write_history"](e["id"], fresh.get("full_name"), prev, prev + STANDARD_CREDIT,
+                                 action, current_user, month=int(m), year=int(y), note=note)
+        credited += 1
+    return {"credited": credited, "already_credited": already, "failed": failed}
+
+
+async def run_generation(y: int, m: int, source: str = "generate",
+                         current_user: dict = None) -> dict:
+    """The one validated monthly generation service — used by the manual action and by
+    the automatic first-of-month run. Credits the standard +1 for the month, then
+    settles any verified missed first eligible month of the previous same-year month.
+    Never freezes the period."""
+    _check_month(y, m)
+    if writes_paused():
+        raise HTTPException(status_code=503, detail=PAUSE_MESSAGE)
+    p = await get_period(y, m)
+    flags = _action_flags(p, y, m, 0)
+    if not flags["can_generate"]:
+        raise HTTPException(status_code=400,
+                            detail=flags["reasons"].get("can_generate", "Generation is not available."))
+    operation_id = str(uuid.uuid4())
+    actor = current_user or {"id": f"system:{source}", "full_name": SOURCE_LABEL.get(source, source)}
+    await _set_period(y, m, {"state": GENERATING,
+                             "generation": {"status": "in_progress", "operation_id": operation_id,
+                                            "source": source,
+                                            "started_at": _now().isoformat(),
+                                            "performed_by": actor.get("id"),
+                                            "performed_by_name": actor.get("full_name") or actor.get("username")}})
+    eligible, ineligible = await eligible_employees(y, m)
+    recovered = await reconcile_awards(y, m, current_user)
+    try:
+        result = await _credit(eligible, y, m, source, current_user, operation_id,
+                               f"Monthly +1 paid leave for {_month_label(y, m)}")
+        # Mandatory same-year settlement of a missed FIRST eligible month.
+        catch_ready, catch_review = await catchup_review(y, m)
+        py, pm = (int(y), int(m) - 1) if int(m) > 1 else (int(y) - 1, 12)
+        catch = {"credited": 0, "already_credited": 0, "failed": []}
+        if catch_ready:
+            catch = await _credit([r["employee"] for r in catch_ready], py, pm, "catchup",
+                                  current_user, operation_id,
+                                  f"Missed first eligible month {_month_label(py, pm)} settled with "
+                                  f"the {_month_label(y, m)} generation")
+    except Exception:
+        await _set_period(y, m, {"state": GENERATING, "generation.status": "unresolved"})
+        raise
+    summary = {
+        "status": "completed", "operation_id": operation_id, "source": source,
+        "credited": result["credited"], "already_credited": result["already_credited"],
+        "ineligible": len(ineligible), "failed": len(result["failed"]),
+        "failed_rows": result["failed"][:50],
+        "ineligible_rows": [{"employee_id": e["id"], "emp_name": e.get("full_name"), "reason": r}
+                            for e, r in ineligible[:50]],
+        "eligible": len(eligible),
+        "recovered": recovered["repaired"],
+        "catchup_credited": catch["credited"],
+        "catchup_month": f"{py:04d}-{pm:02d}" if catch["credited"] else None,
+        "catchup_under_review": len(catch_review),
+        "catchup_rows": [{k: v for k, v in r.items() if k != "employee"} for r in catch_ready[:50]],
+        "catchup_review_rows": catch_review[:50],
+        "performed_by": actor.get("id"),
+        "performed_by_name": actor.get("full_name") or actor.get("username"),
+        "completed_at": _now().isoformat(),
+    }
+    # Successful generation opens the month for corrections — it never freezes it.
+    await _set_period(y, m, {"state": OPEN, "generation": summary})
+    if catch["credited"]:
+        await _set_period(py, pm, {}, push={"catchup_runs": {
+            "operation_id": operation_id, "credited": catch["credited"],
+            "settled_with": f"{int(y):04d}-{int(m):02d}", "at": _now().isoformat(),
+            "by_name": actor.get("full_name") or actor.get("username")}})
+        await D["mark_advance_settled"](py, pm)
+    await D["mark_advance_settled"](y, m)
+    return {"message": (f"Credited {result['credited']} employee(s) for {_month_label(y, m)}. "
+                        f"{result['already_credited']} already credited, {len(ineligible)} ineligible, "
+                        f"{len(result['failed'])} failed."
+                        + (f" Settled {catch['credited']} missed {_month_label(py, pm)} credit(s)."
+                           if catch["credited"] else "")),
+            "state": OPEN, **summary}
+
+
+# --------------------------------------------------------------------------
+# Read-only history (no write of any kind: no award, no expiry, no reconciliation)
+# --------------------------------------------------------------------------
+DESCRIPTIONS = {
+    "MONTHLY_GENERATION": "Monthly Credit",
+    "SUPPLEMENTAL_CREDIT": "Supplemental Credit (newly confirmed)",
+    PREVIOUS_MONTH_ACTION: "Previous Eligible Month Credit",
+    "IMPORT": "Excel Correction",
+    "CORRECTION": "Excel Correction",
+    "PAID_LEAVE_RESERVED": "Paid Leave Reserved (pending request)",
+    "PAID_LEAVE_ADVANCE_RESERVED": "Advance Paid Leave Reserved",
+    "PAID_LEAVE_APPROVED": "Paid Leave Approved (reservation finalised)",
+    "PAID_LEAVE_REJECTED": "Paid Leave Returned (rejected)",
+    "PAID_LEAVE_CANCELLED": "Paid Leave Returned (cancelled)",
+    "PAID_LEAVE_RELEASED": "Paid Leave Returned",
+    "MANUAL_ADJUSTMENT": "Adjustment",
+    "EXPIRY": "Year-end Expiry",
+}
+
+
+def _row_kind(action: str) -> str:
+    if action in ("MONTHLY_GENERATION", "SUPPLEMENTAL_CREDIT", PREVIOUS_MONTH_ACTION):
+        return "credit"
+    if action == "EXPIRY":
+        return "expiry"
+    if action in RESERVE_ACTIONS:
+        return "reserved"
+    if action == "PAID_LEAVE_APPROVED":
+        return "used"
+    if action in RETURN_ACTIONS:
+        return "return"
+    return "adjustment"
+
+
+async def employee_history(employee_id: str, year: int, month: Optional[int] = None) -> dict:
+    """Chronological paid-leave history for one employee. Read-only by construction —
+    it reads `paid_leave_history`, `paid_leave_awards` and the stored balance and
+    writes nothing, so opening or filtering it can never post an expiry or a credit."""
+    emp = await _db().employees.find_one({"id": employee_id, "is_deleted": {"$ne": True}}, {"_id": 0})
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    stored = _round(emp.get("available_paid_leave"))
+    buckets = await _employee_flows(employee_id, stored)
+    rows = await _db().paid_leave_history.find(
+        {"employee_id": employee_id}, {"_id": 0}).sort("changed_at", 1).to_list(5000)
+    out, years = [], set()
+    for r in rows:
+        py, pm = _period_of(r)
+        years.add(py)
+        if int(py) != int(year) or (month and int(pm) != int(month)):
+            continue
+        action = r.get("action_type") or ""
+        amt = _round(r.get("change_amount"))
+        kind = _row_kind(action)
+        out.append({
+            "id": r.get("id"), "date": str(r.get("changed_at") or "")[:10],
+            "changed_at": r.get("changed_at"),
+            "entitlement_month": f"{py:04d}-{pm:02d}" if py else None,
+            "entitlement_label": _month_label(py, pm) if py else "—",
+            "action_type": action, "kind": kind,
+            "description": DESCRIPTIONS.get(action, action.replace("_", " ").title()),
+            "note": r.get("note"),
+            "opening": _round(r.get("previous_balance")),
+            "credit": amt if kind == "credit" else 0.0,
+            "used": -amt if kind == "used" else 0.0,
+            "reserved": -amt if kind == "reserved" else 0.0,
+            "returned": amt if kind == "return" else 0.0,
+            "expired": -amt if kind == "expiry" else 0.0,
+            "adjustment": amt if kind == "adjustment" else 0.0,
+            "available_after": _round(r.get("new_balance")),
+            "by": r.get("changed_by_name"),
+        })
+    out.sort(key=lambda r: (str(r["changed_at"]), str(r["id"])))
+    scope = [k for k in buckets if k[0] == int(year) and (not month or k[1] == int(month))]
+    agg = _blank_bucket()
+    for k in scope:
+        for f in agg:
+            if f not in ("closing", "closing_recorded", "opening_snapshot"):
+                agg[f] += buckets[k][f]
+    first = (int(year), int(month)) if month else (int(year), 1)
+    summary = {
+        "opening": _carry(buckets, first),
+        "credited": _round(agg["standard_credit"] + agg["supplemental_credit"]),
+        "corrections": _round(agg["corrections"]),
+        "used": _round(agg["used"]),
+        "reserved": _round(agg["reserved"]),
+        "returned": _round(agg["returns"]),
+        "expired": _round(agg["expired"]),
+        "available_now": stored,
+        "spendable_now": await effective_available(employee_id, emp),
+    }
+    return {"employee": {"employee_id": emp["id"], "emp_code": D["emp_display_id"](emp),
+                         "emp_name": emp.get("full_name"), "department": emp.get("department"),
+                         "team": emp.get("team"), "employee_status": emp.get("employee_status"),
+                         "employment_type": emp.get("employment_type"),
+                         "confirmation_date": emp.get("confirmation_date")},
+            "year": int(year), "month": int(month) if month else None,
+            "available_years": sorted(y2 for y2 in years if y2) or [_today().year],
+            "summary": summary, "rows": out, "read_only": True}
+
+
+async def generation_history(year: int) -> list:
+    """Per-month generation record for a year: genuine recorded information only.
+    Missing information is reported as unavailable rather than invented."""
+    out = []
+    periods = {(p["year"], p["month"]): p for p in await _db().paid_leave_periods.find(
+        {"year": int(year)}, {"_id": 0}).to_list(50)}
+    legacy = {(r["year"], r["month"]): r for r in await _db().paid_leave_generation.find(
+        {"year": int(year)}, {"_id": 0}).to_list(50)}
+    for m in range(1, 13):
+        p = periods.get((int(year), m))
+        lg = legacy.get((int(year), m))
+        if not p and not lg:
+            state = (await get_period(int(year), m)).get("state", NOT_GENERATED)
+            out.append({"year": int(year), "month": m, "label": _month_label(year, m),
+                        "state": state, "state_label": STATE_LABEL.get(state),
+                        "generation": None, "available": False})
+            continue
+        gen = (p or {}).get("generation") or ({
+            "status": "completed", "source": lg.get("method") or "legacy",
+            "credited": lg.get("count"), "performed_by_name": lg.get("performed_by_name"),
+            "completed_at": lg.get("created_at"), "legacy": True} if lg else None)
+        state = (p or await get_period(int(year), m)).get("state", NOT_GENERATED)
+        awards = await _db().paid_leave_awards.find(
+            {"year": int(year), "month": m, "kind": AWARD_KIND}, {"_id": 0, "source": 1}).to_list(20000)
+        by_source: dict = {}
+        for a in awards:
+            by_source[a.get("source") or "unknown"] = by_source.get(a.get("source") or "unknown", 0) + 1
+        out.append({
+            "year": int(year), "month": m, "label": _month_label(year, m),
+            "state": state, "state_label": STATE_LABEL.get(state),
+            "generation": gen,
+            "source": (gen or {}).get("source"),
+            "source_label": SOURCE_LABEL.get((gen or {}).get("source"), (gen or {}).get("source")),
+            "completed_at": (gen or {}).get("completed_at"),
+            "eligible": (gen or {}).get("eligible"),
+            "credited": (gen or {}).get("credited"),
+            "already_credited": (gen or {}).get("already_credited"),
+            "failed": (gen or {}).get("failed"),
+            "catchup_credited": (gen or {}).get("catchup_credited"),
+            "catchup_under_review": (gen or {}).get("catchup_under_review"),
+            "supplemental_runs": (p or {}).get("supplemental_runs") or [],
+            "catchup_runs": (p or {}).get("catchup_runs") or [],
+            "corrections": (p or {}).get("corrections") or [],
+            "freeze": (p or {}).get("freeze"),
+            "awards_by_source": by_source,
+            "available": True,
+            "legacy": bool((p or {}).get("legacy") or lg),
+        })
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -559,106 +931,37 @@ def get_router(deps: dict) -> APIRouter:
         _check_month(year, month)
         ready, review = await credit_review(year, month)
         strip = lambda rows: [{k: v for k, v in r.items() if k != "employee"} for r in rows]  # noqa: E731
+        catch_ready, catch_review = await catchup_review(year, month)
         return {"year": int(year), "month": int(month), "count": len(ready),
                 "amount": STANDARD_CREDIT,
                 "employees": strip(ready[:500]),
                 "review_count": len(review), "needs_review": strip(review[:500]),
+                "catchup_pending": strip(catch_ready[:500]),
+                "catchup_under_review": catch_review[:500],
                 "note": "This review issues no credit. Rows under review are excluded until an "
                         "authorised adjustment resolves the evidence."}
 
-    async def _credit(employees: list, y: int, m: int, source: str, current_user: dict,
-                      operation_id: str, note: str) -> dict:
-        """Issue the standard +1 once per employee-month. The unique index on
-        (employee_id, year, month, kind) is the authority, so repeated clicks,
-        a lost response, the supplemental action and a concurrent admin can never
-        produce a second credit."""
-        credited, already, failed = 0, 0, []
-        for e in employees:
-            # Revalidate against live data immediately before writing.
-            ref = min(_today(), _month_last_day(y, m))
-            fresh = await _db().employees.find_one({"id": e["id"], "is_deleted": {"$ne": True}}, {"_id": 0})
-            ok, reason = D["is_confirmed_fulltime"](fresh or {}, ref)
-            if not fresh or not ok or (fresh.get("employee_status") or "") != D["ACTIVE_STATUS"]:
-                failed.append({"employee_id": e["id"], "emp_name": e.get("full_name"),
-                               "reason": reason or "Employee is not Active"})
-                continue
-            try:
-                await _db().paid_leave_awards.insert_one({
-                    "id": str(uuid.uuid4()), "employee_id": e["id"], "year": int(y), "month": int(m),
-                    "kind": AWARD_KIND, "source": source, "amount": STANDARD_CREDIT,
-                    "operation_id": operation_id, "emp_name": fresh.get("full_name"),
-                    "confirmation_date": fresh.get("confirmation_date"),
-                    "created_by": (current_user or {}).get("id"),
-                    "created_at": _now().isoformat(),
-                })
-            except Exception as exc:  # duplicate key → already credited
-                if "duplicate" in str(exc).lower() or "E11000" in str(exc):
-                    already += 1
-                    continue
-                failed.append({"employee_id": e["id"], "emp_name": fresh.get("full_name"),
-                               "reason": "Credit could not be recorded"})
-                continue
-            prev = _round(fresh.get("available_paid_leave"))
-            # Calendar-year expiry is settled before the new month's credit lands, so a
-            # January run cannot carry an expired December balance forward.
-            if await ensure_year_boundary(e["id"], fresh):
-                refreshed = await _db().employees.find_one(
-                    {"id": e["id"]}, {"_id": 0, "available_paid_leave": 1})
-                prev = _round((refreshed or {}).get("available_paid_leave"))
-            await _db().employees.update_one({"id": e["id"]},
-                                             {"$inc": {"available_paid_leave": STANDARD_CREDIT}})
-            await D["write_history"](e["id"], fresh.get("full_name"), prev, prev + STANDARD_CREDIT,
-                                     "MONTHLY_GENERATION" if source == "generate" else "SUPPLEMENTAL_CREDIT",
-                                     current_user, month=int(m), year=int(y), note=note)
-            credited += 1
-        return {"credited": credited, "already_credited": already, "failed": failed}
+    @router.get("/generation-history")
+    async def generation_history_route(year: int, current_user: dict = Depends(get_current_user)):
+        """Read-only. Never generates, freezes, reconciles or posts an expiry."""
+        require_any_admin(current_user)
+        return {"year": int(year), "months": await generation_history(int(year)), "read_only": True}
+
+    @router.get("/employee-history")
+    async def employee_history_route(employee_id: str, year: int, month: Optional[int] = None,
+                                     current_user: dict = Depends(get_current_user)):
+        """Read-only paid-leave history of one employee for the admin pop-up."""
+        require_any_admin(current_user)
+        if month is not None:
+            _check_month(year, month)
+        return await employee_history(employee_id, int(year), int(month) if month else None)
 
     @router.post("/generate")
     async def generate(body: dict = Body(...), current_user: dict = Depends(get_current_user)):
         require_admin(current_user)
         _assert_not_paused()
-        y, m = int(body.get("year")), int(body.get("month"))
-        _check_month(y, m)
-        p = await get_period(y, m)
-        flags = _action_flags(p, y, m, 0)
-        if not flags["can_generate"]:
-            raise HTTPException(status_code=400,
-                                detail=flags["reasons"].get("can_generate", "Generation is not available."))
-        operation_id = str(uuid.uuid4())
-        await _set_period(y, m, {"state": GENERATING,
-                                 "generation": {"status": "in_progress", "operation_id": operation_id,
-                                                "started_at": _now().isoformat(),
-                                                "performed_by": current_user["id"],
-                                                "performed_by_name": current_user.get("full_name") or current_user.get("username")}})
-        eligible, ineligible = await eligible_employees(y, m)
-        recovered = await reconcile_awards(y, m, current_user)
-        try:
-            result = await _credit(eligible, y, m, "generate", current_user, operation_id,
-                                   f"Monthly +1 paid leave for {_month_label(y, m)}")
-        except Exception:
-            await _set_period(y, m, {"state": GENERATING,
-                                     "generation.status": "unresolved"})
-            raise
-        summary = {
-            "status": "completed", "operation_id": operation_id,
-            "credited": result["credited"], "already_credited": result["already_credited"],
-            "ineligible": len(ineligible), "failed": len(result["failed"]),
-            "failed_rows": result["failed"][:50],
-            "ineligible_rows": [{"employee_id": e["id"], "emp_name": e.get("full_name"), "reason": r}
-                                for e, r in ineligible[:50]],
-            "eligible": len(eligible),
-            "recovered": recovered["repaired"],
-            "performed_by": current_user["id"],
-            "performed_by_name": current_user.get("full_name") or current_user.get("username"),
-            "completed_at": _now().isoformat(),
-        }
-        # Successful generation opens the month for corrections — it never freezes it.
-        await _set_period(y, m, {"state": OPEN, "generation": summary})
-        await D["mark_advance_settled"](y, m)
-        return {"message": (f"Credited {result['credited']} employee(s) for {_month_label(y, m)}. "
-                            f"{result['already_credited']} already credited, {len(ineligible)} ineligible, "
-                            f"{len(result['failed'])} failed."),
-                "state": OPEN, **summary}
+        return await run_generation(int(body.get("year")), int(body.get("month")),
+                                    "generate", current_user)
 
     @router.post("/credit-newly-confirmed")
     async def credit_newly_confirmed(body: dict = Body(...),
@@ -1092,3 +1395,58 @@ async def ensure_indexes(db):
                                                  name="paid_leave_history_emp_time")
     except Exception:
         pass
+
+
+# --------------------------------------------------------------------------
+# Automatic monthly generation (reuses the existing APScheduler/IST pattern).
+# OFF unless PAID_LEAVE_AUTO_GENERATION=1 is set in the backend environment, so
+# no production automation starts without an explicit, authorised switch.
+# --------------------------------------------------------------------------
+AUTO_ENV = "PAID_LEAVE_AUTO_GENERATION"
+
+
+def auto_generation_enabled() -> bool:
+    return str(os.environ.get(AUTO_ENV, "")).strip().lower() in ("1", "true", "yes", "on")
+
+
+async def run_scheduled_generation() -> dict:
+    """One automatic monthly run for the current IST month. Idempotent: the award
+    index rejects a second standard credit, so a duplicate tick, a restart or a
+    manual Generate for the same month changes nothing."""
+    today = _today()
+    y, m = today.year, today.month
+    p = await get_period(y, m)
+    if p.get("state") != NOT_GENERATED:
+        return {"skipped": True, "reason": f"{_month_label(y, m)} is already {p.get('state')}",
+                "year": y, "month": m}
+    if writes_paused():
+        return {"skipped": True, "reason": "paid-leave writes are paused", "year": y, "month": m}
+    return await run_generation(y, m, "automatic", None)
+
+
+def start_auto_generation_scheduler(db):
+    """Attach the 1st-of-month 00:05 IST job. Returns None when the switch is off."""
+    import logging
+    logger = logging.getLogger("hrms.paidleave.scheduler")
+    if not auto_generation_enabled():
+        logger.info(f"[paid-leave:auto] disabled ({AUTO_ENV} is not set) — generation stays manual")
+        return None
+    import pytz
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    from apscheduler.triggers.cron import CronTrigger
+    tz = pytz.timezone("Asia/Kolkata")
+    scheduler = AsyncIOScheduler(timezone=tz)
+
+    async def _job():
+        try:
+            out = await run_scheduled_generation()
+            logger.info(f"[paid-leave:auto] {out.get('message') or out.get('reason')}")
+        except Exception:
+            logger.exception("[paid-leave:auto] monthly generation tick failed")
+
+    scheduler.add_job(_job, CronTrigger(day=1, hour=0, minute=5, timezone=tz),
+                      id="monthly_paid_leave_generation", max_instances=1,
+                      coalesce=True, replace_existing=True)
+    scheduler.start()
+    logger.info("[paid-leave:auto] scheduler started — 1st of month 00:05 IST")
+    return scheduler

@@ -165,3 +165,14 @@ password remains the one the user set themselves on 2026-12-24 (pinned value no 
 - The password is taken from the `PAID_LEAVE_TEST_PASSWORD` environment variable (the seed
   script's default is in that file); it is deliberately not recorded here.
 - These accounts do not exist in the live database — verified after restoring `DB_NAME`.
+
+
+## Isolated Paid Leave test runtime (added 2026-12-28)
+- DB: `hrms_paidleave_test` (never production). Seed: `backend/tests/seed_paid_leave_isolated.py`.
+- HR: `hrtest` / `IsolatedTest#2026` (role: hr)
+- Employee: `emptest` / `IsolatedTest#2026` (role: employee, linked to seeded employee `seed-001`)
+- Isolated runtime used for browser checks:
+  `DB_NAME=hrms_paidleave_test python -m uvicorn server:app --port 8002` +
+  `PORT=3001 REACT_APP_BACKEND_URL=http://localhost:3002 yarn start` +
+  `python -m uvicorn tests.iso_proxy:app --port 3002` (single-origin proxy). All three are
+  stopped after use; they are dev-only and never touch the production database.

@@ -14,6 +14,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Input } from './ui/input';
 import { Textarea } from './ui/textarea';
 import { formatDate } from '../lib/dateFormat';
+import { PaidLeaveBalancesPanel } from './PaidLeaveBalancesPanel';
+import { PaidLeaveGenerationHistory } from './PaidLeaveGenerationHistory';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -392,6 +394,12 @@ export const PaidLeaveManagement = () => {
           </div>
         )}
       </div>
+
+      {/* ---- Employee balances + read-only history (Section 13/15) ---- */}
+      <PaidLeaveBalancesPanel year={year} />
+
+      {/* ---- Monthly generation history (read-only) ---- */}
+      <PaidLeaveGenerationHistory year={year} />
 
       {/* ---- Generate ---- */}
       <Dialog open={generateOpen} onOpenChange={(o) => { if (!busy) setGenerateOpen(o); }}>

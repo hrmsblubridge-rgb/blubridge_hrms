@@ -115,16 +115,39 @@ async def main():
 
     print("\n--- AWARD BACKFILL (runs BEFORE any period record) ------------------")
     backfill = []
+    records = []
     for row in legacy:
         y, m = int(row["year"]), int(row["month"])
         ledger_rows = await db.paid_leave_history.find(
             {"year": y, "month": m,
              "action_type": {"$in": list(plv.CREDIT_ACTIONS) + ["IMPORT"]}},
-            {"_id": 0, "employee_id": 1, "emp_name": 1}).to_list(20000)
+            {"_id": 0, "id": 1, "employee_id": 1, "emp_name": 1, "action_type": 1,
+             "changed_at": 1, "change_amount": 1}).to_list(20000)
         have = {r["employee_id"] for r in await db.paid_leave_awards.find(
             {"year": y, "month": m, "kind": plv.AWARD_KIND},
             {"_id": 0, "employee_id": 1}).to_list(20000)}
         missing = {r["employee_id"]: r for r in ledger_rows if r["employee_id"] not in have}
+        for eid, r in missing.items():
+            emp = await db.employees.find_one({"id": eid}, {"_id": 0, "emp_id": 1, "full_name": 1,
+                                                            "custom_employee_id": 1,
+                                                            "confirmation_date": 1,
+                                                            "employment_type": 1,
+                                                            "employee_status": 1})
+            records.append({
+                "employee_id": eid,
+                "emp_code": (emp or {}).get("custom_employee_id") or (emp or {}).get("emp_id"),
+                "emp_name": r.get("emp_name") or (emp or {}).get("full_name"),
+                "year": y, "month": m, "kind": plv.AWARD_KIND, "source": "legacy_migration",
+                "amount": 1.0,
+                "evidence_ledger_id": r.get("id"),
+                "evidence_action": r.get("action_type"),
+                "evidence_changed_at": r.get("changed_at"),
+                "evidence_change_amount": r.get("change_amount"),
+                "evidence_generation_record": row.get("id"),
+                "eligibility": {"confirmation_date": (emp or {}).get("confirmation_date"),
+                                "employment_type": (emp or {}).get("employment_type"),
+                                "employee_status": (emp or {}).get("employee_status")},
+            })
         if missing:
             backfill.append((y, m, missing))
         print(f"  {plv._month_label(y, m):<16} legacy credit rows: {len(ledger_rows):<5} "
@@ -157,6 +180,7 @@ async def main():
         "database": db_name,
         "mapping": mapping,
         "backfill": {f"{y:04d}-{m:02d}": len(missing) for y, m, missing in backfill},
+        "records": sorted(records, key=lambda r: (r["year"], r["month"], r["employee_id"])),
     }
 
     if not may_write:
@@ -194,6 +218,14 @@ async def main():
             b = manifest["backfill"].get(key, 0)
             if a != b:
                 diffs.append(f"{key} backfill count: reviewed {a} -> now {b}")
+        # Identity-level validation: the exact (employee, period, evidence) triples must match.
+        key_of = lambda r: (r["employee_id"], r["year"], r["month"], r.get("evidence_ledger_id"))  # noqa: E731
+        rev_keys = {key_of(r) for r in reviewed.get("records", [])}
+        now_keys = {key_of(r) for r in manifest["records"]}
+        for k in sorted(rev_keys - now_keys):
+            diffs.append(f"reviewed award record no longer present: {k}")
+        for k in sorted(now_keys - rev_keys):
+            diffs.append(f"award record appeared after review: {k}")
     if diffs:
         print("\nSTOPPED — the live state no longer matches the reviewed manifest:")
         for d in diffs:
@@ -207,13 +239,21 @@ async def main():
 
     await plv.ensure_indexes(db)
     awarded = 0
+    reviewed_by_key = {(r["employee_id"], r["year"], r["month"]): r
+                       for r in (reviewed.get("records") or manifest["records"])}
     for y, m, missing in backfill:
         for emp_id, row in missing.items():
+            rec = reviewed_by_key.get((emp_id, y, m))
+            if not rec:
+                print(f"SKIPPED (not in the reviewed manifest): {emp_id} {y}-{m:02d}")
+                continue
             try:
                 await db.paid_leave_awards.insert_one({
                     "id": str(uuid.uuid4()), "employee_id": emp_id, "year": y, "month": m,
                     "kind": plv.AWARD_KIND, "source": "legacy_migration", "amount": 1.0,
                     "emp_name": row.get("emp_name"), "migrated": True,
+                    "evidence_ledger_id": rec.get("evidence_ledger_id"),
+                    "evidence_changed_at": rec.get("evidence_changed_at"),
                     "migration_operator": OPERATOR or "isolated-rehearsal",
                     "created_at": plv._now().isoformat()})
                 awarded += 1

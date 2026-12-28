@@ -14,6 +14,8 @@ import { DatePicker } from '../components/ui/date-picker';
 import { Pagination } from '../components/Pagination';
 import { useTableSort, SortableTh } from '../components/useTableSort';
 import { formatDate } from '../lib/dateFormat';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
+import { EmployeePaidLeavePanel } from '../components/EmployeePaidLeavePanel';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
@@ -34,6 +36,7 @@ const EmployeeLeave = () => {
   const [paidAdvance, setPaidAdvance] = useState(null);
   const [paidIneligibleReason, setPaidIneligibleReason] = useState('');
   const [page, setPage] = useState(1);
+  const [tab, setTab] = useState('requests');
   const [pageSize, setPageSize] = useState(10);
   const { sortedRows: sortedLeaves, sortField, sortDir, toggleSort } = useTableSort(leaves);
 
@@ -197,6 +200,18 @@ const EmployeeLeave = () => {
         </Button>
       </div>
 
+      {/* Tabs: existing leave requests + new read-only Paid Leave tab */}
+      <Tabs value={tab} onValueChange={setTab} className="w-full" data-testid="emp-leave-tabs">
+        <TabsList className="bg-white border border-slate-200 rounded-xl p-1">
+          <TabsTrigger value="requests" className="rounded-lg px-5 data-[state=active]:bg-[#063c88] data-[state=active]:text-white" data-testid="emp-tab-requests">My Leave</TabsTrigger>
+          <TabsTrigger value="paid-leave" className="rounded-lg px-5 data-[state=active]:bg-[#063c88] data-[state=active]:text-white" data-testid="emp-tab-paid-leave">Paid Leave</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="paid-leave" className="mt-5">
+          <EmployeePaidLeavePanel />
+        </TabsContent>
+
+        <TabsContent value="requests" className="mt-5 space-y-6">
       {/* Stats */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {[
@@ -317,6 +332,8 @@ const EmployeeLeave = () => {
           </div>
         )}
       </div>
+        </TabsContent>
+      </Tabs>
 
       {/* Apply Leave Dialog */}
       <Dialog open={showApplyDialog} onOpenChange={setShowApplyDialog}>

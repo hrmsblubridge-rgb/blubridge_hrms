@@ -2739,10 +2739,14 @@ async def _get_paid_balance(employee_id: str) -> float:
         try:
             if await paid_leave_v2.ensure_year_boundary(employee_id, emp):
                 emp = await db.employees.find_one({"id": employee_id},
-                                                  {"_id": 0, "available_paid_leave": 1})
+                                                  {"_id": 0, "available_paid_leave": 1,
+                                                   "paid_leave_expiry_year": 1})
         except Exception as e:
             logger.warning(f"paid leave year boundary check failed for {employee_id}: {e}")
-    return round(float((emp or {}).get("available_paid_leave") or 0.0), 1)
+    # Effective availability: when the expiry row has not been posted yet (for
+    # example while paid-leave writes are paused for maintenance) a positive
+    # prior-year balance is still NOT spendable. Read-only.
+    return await paid_leave_v2.effective_available(employee_id, emp or {})
 
 
 async def _write_paid_history(employee_id, emp_name, prev, new, action_type, current_user,
@@ -2775,6 +2779,13 @@ async def _reserve_paid_leave(employee_id, emp_name, amount, current_user, note=
     if amount <= 0:
         return await _get_paid_balance(employee_id)
     prev = await _get_paid_balance(employee_id)
+    if prev + 1e-9 < amount:
+        # Effective availability already accounts for an unposted year-end expiry,
+        # so expired prior-year entitlement can never fund a new reservation.
+        raise HTTPException(
+            status_code=400,
+            detail=f"You do not have sufficient available paid leave for this request. Available: {prev:g}, requested: {amount:g}.",
+        )
     updated = await db.employees.find_one_and_update(
         {"id": employee_id, "available_paid_leave": {"$gte": amount - 1e-9}},
         {"$inc": {"available_paid_leave": -amount}},
@@ -2857,7 +2868,9 @@ async def _advance_paid_context(emp: dict, start_date: str, end_date: str, leave
     raw_bal = (emp or {}).get("available_paid_leave")
     raw_month = (emp or {}).get("paid_leave_advance_month")
     raw_used = (emp or {}).get("paid_leave_advance_used")
-    balance = float(raw_bal or 0.0)
+    # Prior-year entitlement whose expiry has not been posted yet is not spendable,
+    # so it must not block the next-month advance either.
+    balance = float(await paid_leave_v2.effective_available((emp or {}).get("id") or "", emp or {}))
     adv_used = float(raw_used or 0.0)
     if ignore_leave and ignore_leave.get("consider_as_paid_leave") \
             and ignore_leave.get("paid_leave_reservation_status") == "reserved":
@@ -14117,21 +14130,35 @@ async def get_paid_leave_advance(start_date: str, leave_split: str = "Full Day",
 
 
 @api_router.get("/admin/paid-leave/balances")
-async def paid_leave_balances(current_user: dict = Depends(get_current_user)):
-    """Active + confirmed Full-Time employees with their stored paid leave balance."""
+async def paid_leave_balances(search: Optional[str] = None, department: Optional[str] = None,
+                              team: Optional[str] = None, status: Optional[str] = None,
+                              current_user: dict = Depends(get_current_user)):
+    """Confirmed Full-Time employees with their stored paid leave balance. Read-only:
+    it never posts an expiry, a credit or a reconciliation."""
     require_any_admin(current_user)
-    return await _paid_leave_balance_rows()
+    return await _paid_leave_balance_rows(search, department=department, team=team, status=status)
 
 
-async def _paid_leave_balance_rows(search: Optional[str] = None) -> list:
-    emps = await _eligible_paid_employees(active_only=True)
+async def _paid_leave_balance_rows(search: Optional[str] = None, department: Optional[str] = None,
+                                   team: Optional[str] = None, status: Optional[str] = None) -> list:
+    active_only = (status or "active").lower() == "active"
+    emps = await _eligible_paid_employees(active_only=active_only)
     rows = [{"employee_id": e["id"], "emp_code": _emp_display_id(e), "emp_name": e.get("full_name") or "",
              "team": e.get("team") or "", "department": e.get("department") or "",
+             "confirmation_date": e.get("confirmation_date") or "",
+             "employee_status": e.get("employee_status") or "",
              "available_paid_leave": round(float(e.get("available_paid_leave") or 0.0), 1)}
             for e in emps]
+    if status and status.lower() not in ("active", "all"):
+        rows = [r for r in rows if (r["employee_status"] or "").lower() == status.lower()]
+    if department:
+        rows = [r for r in rows if r["department"].lower() == department.lower()]
+    if team:
+        rows = [r for r in rows if r["team"].lower() == team.lower()]
     q = (search or "").strip().lower()
     if q:
-        rows = [r for r in rows if q in r["emp_name"].lower() or q in r["team"].lower()]
+        rows = [r for r in rows if q in r["emp_name"].lower() or q in r["team"].lower()
+                or q in r["department"].lower() or q in str(r["emp_code"]).lower()]
     rows.sort(key=lambda r: r["emp_name"].lower())
     return rows
 
@@ -14174,6 +14201,24 @@ async def get_paid_leave_balance(
         raise HTTPException(status_code=404, detail="No employee profile linked")
     balance = await _get_paid_balance(current_user["employee_id"])
     return {"balance": balance, "earned": balance, "used": 0.0}
+
+
+@api_router.get("/employee/paid-leave/history")
+async def employee_paid_leave_history(year: int, month: Optional[int] = None,
+                                      current_user: dict = Depends(get_current_user)):
+    """The signed-in employee's own paid-leave history. Identity comes from the
+    session only — an employee_id in the request cannot widen it. Read-only."""
+    if not current_user.get("employee_id"):
+        raise HTTPException(status_code=404, detail="No employee profile linked")
+    data = await paid_leave_v2.employee_history(current_user["employee_id"], int(year),
+                                                int(month) if month else None)
+    emp = await db.employees.find_one({"id": current_user["employee_id"]},
+                                      {"_id": 0, "paid_leave_advance_month": 1,
+                                       "paid_leave_advance_used": 1})
+    data["advance"] = {"target_month": (emp or {}).get("paid_leave_advance_month"),
+                       "used": round(float((emp or {}).get("paid_leave_advance_used") or 0.0), 1)}
+    data["employee"].pop("employee_id", None)
+    return data
 
 
 @api_router.get("/admin/employees/{employee_id}/paid-leave-balance")
@@ -21263,6 +21308,9 @@ async def ensure_indexes():
         _start_star_scheduler(db)
         from it_asset.asset_requests import start_reminder_scheduler
         start_reminder_scheduler(asset_request_services["run_reminders"])
+        # Automatic monthly paid-leave generation (1st, 00:05 IST). Starts only when
+        # PAID_LEAVE_AUTO_GENERATION is set — otherwise generation stays manual.
+        paid_leave_v2.start_auto_generation_scheduler(db)
     except Exception as e:
         print(f"Email scheduler startup failed: {e}")
 

@@ -4366,3 +4366,67 @@ period records) → resume → verify `/period` → release to HR.
   validation passing (periods 10/11 `legacy_closed`, 12 `open`, 9 awards `kind=standard
   source=legacy_migration`, balances and ledger unchanged).
 - Frontend build exit 0. No production write, migration, deployment or notification.
+
+---
+
+## 2026-12-28 (v3) — Paid Leave enhancement (Enhancement 4 of the four-part consolidated prompt)
+
+Delivery order agreed with the user: **Paid Leave first**, then photo upload, searchable
+dropdowns, additional-information form builder. Aadhaar/PAN decisions recorded for the later
+phase: encrypted at rest with a key collected through the secure card; full reveal/export for
+Admin **and** HR Admin, audited. Automatic generation shipped **off by default everywhere**.
+
+### Backend — `paid_leave_v2.py`
+- `run_generation(y, m, source, user)` — the single validated monthly service, used by the manual
+  `/generate` action and by the automatic run. Never freezes the month.
+- `run_scheduled_generation()` + `start_auto_generation_scheduler(db)` — APScheduler cron,
+  1st of month 00:05 IST, same pattern as the existing star scheduler. Starts only when
+  `PAID_LEAVE_AUTO_GENERATION=1`; otherwise logs "generation stays manual". Skips a month that is
+  not `not_generated`, and stands down while writes are paused.
+- `catchup_review(y, m)` + source `catchup` / action `PREVIOUS_MONTH_CREDIT` — mandatory same-year
+  settlement of a verified missed FIRST eligible month, posted under the *missed month's* award
+  identity with the real posting date. January returns nothing (Option A). Ambiguous evidence
+  (legacy-closed previous month, pending backfill, no completed generation) goes to review.
+- `effective_available(employee_id, emp)` — read-only spendable balance that enforces the calendar
+  year boundary even when the EXPIRY row has not been posted (maintenance pause). Negative advance
+  commitments are preserved.
+- `employee_history(employee_id, year, month)` and `generation_history(year)` — read-only;
+  they touch no write path (no award, no expiry, no reconciliation).
+- `reconcile_awards(..., controlled=True)` and `ensure_year_boundary(..., controlled=True)` —
+  the authorised recovery path, reachable only from `tests/recover_paid_leave_awards.py`
+  (operator + `PAID_LEAVE_RECOVERY_CONFIRM` + audit row in `paid_leave_recovery_audit`).
+
+### Backend — `server.py`
+- `_get_paid_balance` now returns effective availability; `_reserve_paid_leave` refuses when
+  effective availability is short; `_advance_paid_context` uses it so expired-but-unposted
+  entitlement neither funds leave nor blocks a legitimate next-month advance.
+- `GET /api/employee/paid-leave/history` (session-scoped, read-only),
+  `GET /api/admin/paid-leave/employee-history`, `GET /api/admin/paid-leave/generation-history`.
+- `/api/admin/paid-leave/balances` extended with department/team/status filters and the
+  confirmation date + status columns.
+- Scheduler registered at startup next to the existing email/star/asset schedulers.
+
+### Frontend
+- `PaidLeaveBalancesPanel.js` (balance list + centred history pop-up), `PaidLeaveHistory.js`
+  (shared read-only table/summary + dialog body), `PaidLeaveGenerationHistory.js`, and
+  `EmployeePaidLeavePanel.js` (employee inline tab). Admin panels are rendered inside the existing
+  Leave → Paid Leave tab; the employee Leave page gained a `My Leave` / `Paid Leave` tab pair.
+
+### Verification (actual)
+- Isolated suites run together: `test_paid_leave_management` 80, `test_paid_leave_completion` 52,
+  `test_paid_leave_write_pause` 26, `test_paid_leave_auto_catchup` 63 → **221 checks, all pass**.
+- `test_paid_leave_readonly_api` 14 checks against a dedicated isolated runtime
+  (uvicorn :8002 → `hrms_paidleave_test`) — scope, 403s and zero writes.
+- Browser verification through an isolated dev stack (CRA :3001 + `tests/iso_proxy.py` :3002 →
+  :8002), never the production-connected preview: admin balances list, admin history pop-up,
+  generation history, employee inline tab (desktop + 390px).
+- Live reconciliation (read-only): the 302 → 313 difference is 11 rows, all ordinary activity; the
+  11th is Pragathi V Nahar's own half-day application on 26-Dec 22:04 (`PAID_LEAVE_RESERVED` −0.5).
+- Migration manifest now binds 148 exact award records with employee id, code, entitlement period,
+  award identity, source ledger id/timestamp and eligibility evidence; apply re-validates identities.
+- No production migration, write, scheduler activation, notification or deployment.
+
+### Next phases (pending)
+P0 Enhancement 1 — passport photograph upload (onboarding document + profile sync).
+P0 Enhancement 2 — searchable Employee Management dropdowns (3 chars, 300 ms debounce, stale-response guard).
+P0 Enhancement 3 — Additional Employee Information + dynamic form builder + Excel + Aadhaar/PAN security.
