@@ -4647,3 +4647,64 @@ name pattern alone.
 - The two offending payroll suites now pass (5/5) and leave zero residue.
 - Cleanup tooling: `tests/inventory_test_data.py`, `tests/cleanup_synthetic_records.py`,
   `tests/cleanup_module_residue.py` (dry run by default, backup + audit on `--apply`).
+
+---
+
+## 2026-12-29 (c) — Paid Leave module verification & module-specific readiness (isolated)
+
+Scope executed: ONLY Paid Leave verification + stale-test reconciliation. No unrelated
+module, no production write, no deploy, no migration, no scheduler activation.
+`PAID_LEAVE_AUTO_GENERATION` remains disabled.
+
+### Suite results (isolated runtime / isolated DB)
+| Suite | Result |
+|---|---|
+| tests/test_advance_paid_leave.py | 15 passed, 1 skipped (skip = future-month generation not startable) |
+| tests/test_consider_as_paid_leave.py | 14 passed |
+| tests/test_paid_leave_readonly_api.py | 9/9 checks PASS |
+| tests/test_advance_settlement_two_phase.py | 10/10 (phase 1 + phase 2, frozen clock) |
+| tests/test_paid_leave_auto_catchup.py | ALL PASS (63 checks) |
+| tests/test_paid_leave_recovery_reconfirm.py | ALL PASS (46 checks) |
+| tests/test_paid_leave_write_pause.py | ALL PASS (26 checks) |
+| tests/test_paid_leave_management.py | ALL PASS (80 checks) |
+| tests/test_paid_leave_completion.py | ALL PASS (52 checks) |
+| tests/test_paid_leave_iter96.py | 12 passed |
+| tests/test_paid_leave_grid_codes.py | 11 passed, 1 skipped (no payroll-eligible synthetic employee) |
+| tests/test_paid_leave_module.py | 9 passed |
+| tests/test_paid_leave_balance.py | 6 passed, 4 skipped (legacy accrual-endpoint semantics, superseded by ledger suites) |
+| tests/test_paid_leave_balance_confirmation.py, test_paid_leave_eligibility.py | 11 passed |
+
+### Product fix made
+- `server.py` advance application: a positive-but-insufficient balance no longer opens a
+  partial/mixed advance. Second same-month request after the balance is committed returns
+  "Next month's advance paid leave limit has been reached"; same-month spend of the real
+  remaining balance still succeeds.
+
+### Test-infrastructure additions
+- `tests/frozen_runtime.py` — ASGI entry point that freezes the IST clock from `FROZEN_IST`
+  so two-phase (month-boundary) settlement can be exercised through the real API.
+- `tests/verify_paid_leave_manifest.py` — READ-ONLY revalidation of the migration manifest.
+
+### Migration manifest revalidation (read-only, live DB)
+`/app/memory/paid_leave_migration_manifest_2026-12-28.json`: 148 records, all 13 checks pass —
+identities resolve to live employees, eligibility/period/amount fields intact, evidence ledger
+rows exist, no duplicate identity, nothing has been credited since the manifest was produced,
+and the target period documents do not exist yet (migration has NOT been applied).
+
+### Live Paid Leave integrity (read-only)
+175 employees, 0 negative balances, 328 ledger rows, 0 duplicate standard awards, 0 duplicate
+expiry rows, 0 orphan ledger references, 0 synthetic residue, 5 generation markers,
+0 award/period/expiry documents (consistent with migration not applied).
+
+### Browser verification
+- Employee → Leave → Paid Leave tab verified on desktop and mobile: opening balance, credited
+  in year, current available with Used/Reserved/Returned, read-only badge, year/month filters,
+  zero-state message, and the "next month's credit is not spendable" note.
+- Admin Paid Leave tab is role-gated to HR (`canApprove = role === 'hr'`); confirmed absent for
+  system_admin. The HR UI pass is BLOCKED: the live `admin` password was changed by the user on
+  2026-12-24, so no HR session can be opened in preview. The endpoints behind that UI are covered
+  by the read-only API, management and grid-code suites.
+
+### Residue
+Isolated fixtures cleaned; `test_database` holds only its seeded default admin users; live DB
+shows zero `TEST_PL_` residue.

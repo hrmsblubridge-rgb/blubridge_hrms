@@ -4,6 +4,8 @@ Local DB only. Reseeds TEST_PL_ users each run.
 """
 import os
 import subprocess
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import pytest
 import requests
 from pymongo import MongoClient
@@ -16,6 +18,13 @@ db = client["test_database"]
 
 ADMIN_CREDS = [("admin", "pass123"), ("admin", "HrAdmin@2109")]
 
+# Months are derived from the current IST date: the suite used to generate 2030-01, which
+# the approved rule correctly refuses because that month has not started.
+TODAY = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+CUR_Y, CUR_M = TODAY.year, TODAY.month
+_tomorrow = TODAY + timedelta(days=1)
+CUR_FUTURE = _tomorrow.isoformat() if _tomorrow.month == CUR_M else TODAY.isoformat()
+
 
 def _login(username, password):
     r = requests.post(f"{API}/auth/login", json={"username": username, "password": password})
@@ -27,7 +36,8 @@ def seed_data():
     subprocess.run(["python3", "/app/backend/tests/seed_paid_leave_test_data.py", "seed"], check=True)
     yield
     subprocess.run(["python3", "/app/backend/tests/seed_paid_leave_test_data.py", "cleanup"], check=True)
-    db.paid_leave_generation.delete_many({"year": 2030, "month": 1})
+    for coll in ("paid_leave_generation", "paid_leave_periods", "paid_leave_awards"):
+        db[coll].delete_many({"year": CUR_Y, "month": CUR_M})
 
 
 @pytest.fixture(scope="session")
@@ -165,23 +175,33 @@ def test_approve_paid_insufficient_balance_fulltime0(A):
     db.leaves.delete_many({"id": lid})
 
 
-def test_generate_future_month_then_approve_paid(A):
+def test_generate_month_then_approve_paid(A):
+    """A month that has not started cannot be generated; the current month can, and the
+    credit it produces must be spendable through Consider as Paid Leave."""
     emp = _emp("fulltime0")
     assert _bal("fulltime0") == 0.0
-    # Clear any prior gen for 2030-01 (safety)
-    db.paid_leave_generation.delete_one({"year": 2030, "month": 1})
-    r = A.post(f"{API}/admin/paid-leave/generate", json={"year": 2030, "month": 1})
+
+    future = A.post(f"{API}/admin/paid-leave/generate",
+                    json={"year": CUR_Y + 4, "month": 1})
+    assert future.status_code == 400 and "has not started yet" in future.text
+
+    for coll in ("paid_leave_generation", "paid_leave_periods", "paid_leave_awards"):
+        db[coll].delete_many({"year": CUR_Y, "month": CUR_M})
+    before = _bal("fulltime0")
+    r = A.post(f"{API}/admin/paid-leave/generate", json={"year": CUR_Y, "month": CUR_M})
     assert r.status_code == 200, r.text
-    # add tag for easy cleanup
-    db.paid_leave_generation.update_one({"year": 2030, "month": 1}, {"$set": {"test_tag": "TEST_PL_"}})
-    assert _bal("fulltime0") >= 1.0
-    lid = _create_pending_leave(emp["id"], "2030-01-10", "2030-01-10")
+    db.paid_leave_generation.update_one({"year": CUR_Y, "month": CUR_M},
+                                        {"$set": {"test_tag": "TEST_PL_"}})
+    assert _bal("fulltime0") == round(before + 1.0, 1)
+
+    lid = _create_pending_leave(emp["id"], CUR_FUTURE, CUR_FUTURE)
     r = A.put(f"{API}/leaves/{lid}/approve",
               json={"leave_validity": "valid", "consider_as_paid_leave": True})
     assert r.status_code == 200, r.text
     lv = db.leaves.find_one({"id": lid}, {"_id": 0})
     assert lv["consider_as_paid_leave"] is True
     assert lv["paid_leave_reservation_status"] == "finalized"
+    assert _bal("fulltime0") == round(before, 1)  # the credit funded exactly this leave
     db.leaves.delete_many({"id": lid})
 
 

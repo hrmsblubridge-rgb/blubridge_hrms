@@ -31,13 +31,42 @@ async def main():
     db = AsyncIOMotorClient(os.environ['MONGO_URL'])[DB]
     emp = await db.employees.find_one({"employee_status": "Active", "employment_type": "Full-time"},
                                       {"_id": 0})
-    other = await db.employees.find_one({"id": {"$ne": emp["id"]}, "employee_status": "Active"}, {"_id": 0})
+    other = await db.employees.find_one({"id": {"$ne": emp["id"]}}, {"_id": 0})
+    if not other:
+        other = {"id": f"pl-ro-other-{uuid.uuid4().hex[:8]}", "emp_id": "PLRO002",
+                 "full_name": "Isolated Second Employee", "employment_type": "Full-time",
+                 "employee_status": "Active", "department": "Engineering", "team": "Platform",
+                 "designation": "Engineer", "date_of_confirmation": "2025-01-01",
+                 "available_paid_leave": 1.0, "is_deleted": False}
+        await db.employees.insert_one(dict(other))
     await db.users.delete_many({"username": "emptest"})
     await db.users.insert_one({"id": str(uuid.uuid4()), "username": "emptest",
                                "email": "emptest@example.invalid", "full_name": emp["full_name"],
                                "role": "employee", "employee_id": emp["id"], "is_active": True,
                                "password_hash": server.hash_password("IsolatedTest#2026"),
+                               "onboarding_status": "completed", "is_first_login": False,
                                "created_at": server.get_ist_now().isoformat()})
+    # The zero-balance case is asserted below, so make it explicit instead of relying on
+    # whatever the seeded fixtures happen to hold.
+    await db.employees.update_one({"id": emp["id"]}, {"$set": {"available_paid_leave": 0.0}})
+    # The employee endpoints sit behind the policy-acknowledgement gate (a Policy module
+    # rule, not a Paid Leave one). A real employee has acknowledged their policies, so the
+    # fixture records the acknowledgements instead of bypassing the gate.
+    for pol in await db.policies.find({}, {"_id": 0}).to_list(100):
+        await db.policy_ack_records.update_one(
+            {"policy_id": pol["id"], "employee_id": emp["id"],
+             "policy_version_id": pol.get("current_version_id")},
+            {"$set": {"policy_id": pol["id"], "employee_id": emp["id"],
+                      "policy_version_id": pol.get("current_version_id"),
+                      "policy_version": pol.get("version"),
+                      "acknowledged_at": server.get_ist_now().isoformat()}}, upsert=True)
+        await db.policy_acknowledgements.update_one(
+            {"policy_id": pol["id"], "employee_id": emp["id"]},
+            {"$set": {"policy_id": pol["id"], "employee_id": emp["id"],
+                      "policy_version": pol.get("version"),
+                      "policy_content_hash": pol.get("current_content_hash"),
+                      "acknowledged_at": server.get_ist_now().isoformat()}}, upsert=True)
+
     colls = ("paid_leave_history", "paid_leave_awards", "paid_leave_periods", "paid_leave_expiry",
              "paid_leave_exports", "paid_leave_receipts", "leaves")
     before = {c: await db[c].count_documents({}) for c in colls}

@@ -242,10 +242,14 @@ async def main():
           await bal(e2), 2.0)
     check("B2b the December pot still shows its own three days for December use",
           round(await bal(e2) + 1.0, 1), 3.0)
-    check("B2b2 only the one-day January advance is offered",
-          (await server._advance_paid_context(
-              await db.employees.find_one({"id": e2["id"]}, {"_id": 0}),
-              "2027-01-14", "2027-01-14", "Full Day"))["remaining"], 1.0)
+    # The January allowance is one day in total and it has just been used, so nothing
+    # remains. Before the December-balance fix this reported a misleading 1.0, because a
+    # positive December balance made the context return its untouched defaults.
+    _ctx = await server._advance_paid_context(
+        await db.employees.find_one({"id": e2["id"]}, {"_id": 0}),
+        "2027-01-14", "2027-01-14", "Full Day")
+    check("B2b2 only the one-day January advance is offered and it is already used",
+          [_ctx["max"], _ctx["used"], _ctx["remaining"], _ctx["allowed"]], [1.0, 1.0, 0.0, False])
     at(2027, 1, 2)
     check("B2c on 2 January the expired carry is gone and the commitment remains",
           await server._get_paid_balance(e2["id"]), -1.0)

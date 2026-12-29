@@ -13,18 +13,45 @@ API = f"{BASE_URL}/api"
 db = MongoClient("mongodb://localhost:27017")["test_database"]
 SEED = "/app/backend/tests/seed_paid_leave_test_data.py"
 REASON = "TEST_PL_ iter96 reason text"
-GEN_Y, GEN_M = 2030, 2
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+_TODAY = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+# The generation month must be a month that has already started: the suite used to pin
+# 2030-02, which the approved rule correctly refuses.
+GEN_Y, GEN_M = _TODAY.year, _TODAY.month
+_NXT_Y, _NXT_M = (GEN_Y + 1, 1) if GEN_M == 12 else (GEN_Y, GEN_M + 1)
+NXT = f"{_NXT_Y:04d}-{_NXT_M:02d}"
+_tom = _TODAY + timedelta(days=1)
+CUR_FUTURE = (_tom if _tom.month == GEN_M else _TODAY).isoformat()
+_tom2 = _TODAY + timedelta(days=2)
+# A two-day range inside the current month for the multi-day case.
+CUR_FUTURE2 = (_tom2 if _tom2.month == GEN_M else _TODAY + timedelta(days=1)).isoformat()
+
+
+def nd(day: int) -> str:
+    return f"{NXT}-{day:02d}"
 _tokens = {}
 INIT = {"fulltime2": 2.0, "fulltime0": 0.0, "halfbal": 0.5, "intern": 0.0, "advzero": 0.0,
         "unconfirmed": 0.0, "inactive": 1.0, "negative": -1.0}
 
 
 def _revert_generation():
-    if db.paid_leave_generation.find_one({"year": GEN_Y, "month": GEN_M}):
-        for h in db.paid_leave_history.find({"action_type": "MONTHLY_GENERATION", "year": GEN_Y, "month": GEN_M}):
-            db.employees.update_one({"id": h["employee_id"]}, {"$inc": {"available_paid_leave": -1}})
-        db.paid_leave_history.delete_many({"action_type": "MONTHLY_GENERATION", "year": GEN_Y, "month": GEN_M})
-    db.paid_leave_generation.delete_many({"year": GEN_Y, "month": GEN_M})
+    """Undo a generation inside the isolated database. V2 records the credit as an award
+    row, so the legacy paid_leave_generation marker alone is no longer sufficient."""
+    for a in db.paid_leave_awards.find({"year": GEN_Y, "month": GEN_M}):
+        db.employees.update_one({"id": a["employee_id"]},
+                                {"$inc": {"available_paid_leave": -float(a.get("amount") or 0)}})
+    for h in db.paid_leave_history.find({"action_type": "MONTHLY_GENERATION",
+                                         "year": GEN_Y, "month": GEN_M}):
+        if not db.paid_leave_awards.find_one({"year": GEN_Y, "month": GEN_M,
+                                              "employee_id": h["employee_id"]}):
+            db.employees.update_one({"id": h["employee_id"]},
+                                    {"$inc": {"available_paid_leave": -1}})
+    db.paid_leave_history.delete_many({"action_type": "MONTHLY_GENERATION",
+                                       "year": GEN_Y, "month": GEN_M})
+    for coll in ("paid_leave_generation", "paid_leave_periods", "paid_leave_awards"):
+        db[coll].delete_many({"year": GEN_Y, "month": GEN_M})
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -93,6 +120,10 @@ def reject(lid):
 
 # ---- Generation (active-only) ----
 def test_generation_active_only():
+    # A sibling suite may already have generated this month in the shared isolated
+    # database; the case under test is a first generation.
+    for coll in ("paid_leave_generation", "paid_leave_periods", "paid_leave_awards"):
+        db[coll].delete_many({"year": GEN_Y, "month": GEN_M})
     st = requests.get(f"{API}/admin/paid-leave/status", params={"year": GEN_Y, "month": GEN_M}, headers=ADM())
     assert st.status_code == 200, st.text
     elig = st.json()["eligible_count"]
@@ -103,8 +134,11 @@ def test_generation_active_only():
     assert "TEST_PL_fulltime2" in names and "TEST_PL_negative" in names
     r = requests.post(f"{API}/admin/paid-leave/generate", headers=ADM(), json={"year": GEN_Y, "month": GEN_M})
     assert r.status_code == 200, r.text
-    assert r.json()["count"] == elig
-    assert str(elig) in r.json()["message"]
+    # V2 reports the breakdown instead of a single "count"; everything eligible must be
+    # credited and the message must state the same number.
+    body = r.json()
+    assert body.get("credited", body.get("count")) == elig, body
+    assert str(elig) in body["message"]
     assert _bal("inactive") == 1.0 and _bal("unconfirmed") == 0.0 and _bal("intern") == 0.0
     assert _bal("negative") == 0.0 and _bal("fulltime2") == 3.0
     r2 = requests.post(f"{API}/admin/paid-leave/generate", headers=ADM(), json={"year": GEN_Y, "month": GEN_M})
@@ -116,7 +150,7 @@ def test_generation_active_only():
 # ---- Approved -> Rejected restore ----
 def test_approved_full_day_reject_restores_once():
     reset("fulltime2")
-    r = apply("fulltime2", "2026-10-27")
+    r = apply("fulltime2", CUR_FUTURE)
     assert r.status_code in (200, 201), r.text
     lid = lid_of(r)
     assert _bal("fulltime2") == 1.0
@@ -147,7 +181,7 @@ def test_approved_full_day_reject_restores_once():
 @pytest.mark.parametrize("split", ["First Half", "Second Half"])
 def test_approved_half_day_reject_restores_half(split):
     reset("fulltime2")
-    r = apply("fulltime2", "2026-10-28", split=split)
+    r = apply("fulltime2", CUR_FUTURE, split=split)
     assert r.status_code in (200, 201), r.text
     lid = lid_of(r)
     assert _bal("fulltime2") == 1.5
@@ -161,8 +195,9 @@ def test_approved_half_day_reject_restores_half(split):
 def test_admin_multi_day_paid_reject_restores_two():
     reset("fulltime2")
     r = requests.post(f"{API}/leaves", headers=ADM(), json={
-        "employee_id": _emp("fulltime2")["id"], "leave_type": "Casual Leave", "start_date": "2026-10-29",
-        "end_date": "2026-10-30", "leave_split": "Full Day", "reason": REASON, "consider_as_paid_leave": True})
+        "employee_id": _emp("fulltime2")["id"], "leave_type": "Casual Leave", "start_date": CUR_FUTURE,
+        "end_date": CUR_FUTURE2, "leave_split": "Full Day", "reason": REASON,
+        "consider_as_paid_leave": True})
     assert r.status_code in (200, 201), r.text
     lid = lid_of(r)
     assert _bal("fulltime2") == 0.0
@@ -176,7 +211,7 @@ def test_admin_multi_day_paid_reject_restores_two():
 
 def test_reapprove_insufficient_400():
     reset("fulltime2")
-    lid = lid_of(apply("fulltime2", "2026-10-27"))
+    lid = lid_of(apply("fulltime2", CUR_FUTURE))
     approve(lid); reject(lid)
     assert _bal("fulltime2") == 2.0
     db.employees.update_one({"id": _emp("fulltime2")["id"]}, {"$set": {"available_paid_leave": 0.5}})
@@ -189,7 +224,7 @@ def test_reapprove_insufficient_400():
 
 def test_pending_paid_reject_restores_once():
     reset("fulltime2")
-    lid = lid_of(apply("fulltime2", "2026-10-27"))
+    lid = lid_of(apply("fulltime2", CUR_FUTURE))
     assert _bal("fulltime2") == 1.0
     reject(lid)
     assert _bal("fulltime2") == 2.0
@@ -199,7 +234,7 @@ def test_pending_paid_reject_restores_once():
 
 def test_normal_leave_reject_unchanged():
     reset("fulltime2")
-    r = apply("fulltime2", "2026-10-27", paid=False)
+    r = apply("fulltime2", CUR_FUTURE, paid=False)
     assert r.status_code in (200, 201), r.text
     lid = lid_of(r)
     assert _bal("fulltime2") == 2.0
@@ -212,7 +247,7 @@ def test_normal_leave_reject_unchanged():
 
 def test_advance_approved_reject_reverses():
     reset("fulltime0")
-    r = apply("fulltime0", "2026-11-10")
+    r = apply("fulltime0", nd(10))
     assert r.status_code in (200, 201), r.text
     lid = lid_of(r)
     assert lv(lid).get("is_advance_paid_leave") is True

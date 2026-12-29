@@ -2923,11 +2923,14 @@ async def _advance_paid_context(emp: dict, start_date: str, end_date: str, leave
     used = adv_used if raw_month == target else 0.0
     # A leave date in the NEXT calendar year can never be funded from this year's
     # positive balance — it expires on 31 December. Only the advance allowance applies.
-    if int(target[:4]) > get_ist_now().year and balance > 0:
+    cross_year = int(target[:4]) > get_ist_now().year
+    if cross_year and balance > 0:
         balance = 0.0
     base = round(balance + used, 1)
-    if base > 1e-9:
+    if base > 1e-9 and not cross_year:
         return res  # positive balance -> existing normal paid-leave rules apply
+    # Across the year boundary the allowance already consumed must NOT reopen the normal
+    # route: without this, a second next-year request fell back to the expiring balance.
     res["applicable"] = True
     res["snapshot"] = (raw_bal, raw_month, raw_used)
     if await _month_paid_finalized(target):

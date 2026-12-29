@@ -39,3 +39,12 @@ Seeded by `/app/backend/tests/seed_aei_isolated.py`. Synthetic data only.
 > ⚠️ **NOTE (2026-05-17 TRUE ROOT CAUSE FIX):** The "admin password
 > auto-reverts" bug was eliminated at source — pytest fixtures were
 > re-seeding the admin user. Tests must never write to the live database.
+
+## Paid Leave isolated verification (2026-12-29)
+- Isolated backend ports used: 8099 (normal clock), 8098 (frozen clock via
+  `tests/frozen_runtime.py`, env `FROZEN_IST`), DB `test_database`.
+- Isolated seeded admin: `admin` / `pass123` (isolated DBs only — NOT the live password).
+- Paid Leave fixtures: `tests/seed_paid_leave_test_data.py seed|cleanup` (TEST_PL_* records).
+- LIVE preview logins verified 2026-12-29: `user` / `pass123` (employee),
+  `sysadmin` / `pass123` (system_admin). LIVE HR `admin` password is user-changed and unknown —
+  needed for the admin Paid Leave tab (HR-only).
