@@ -1,0 +1,238 @@
+{
+  "database": "hrms_blubridge",
+  "created_at": "2026-12-29T10:10:20.216769",
+  "records": {
+    "tickets": [
+      {
+        "id": "1bc813d6-60a9-4c5f-bdc2-8004dfe2c2a4",
+        "employee_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "emp_name": "HR Admin",
+        "department": null,
+        "subject": "TEST_Onboarding Issue",
+        "description": "Test ticket for onboarding flow testing",
+        "priority": "medium",
+        "status": "open",
+        "assigned_to": null,
+        "resolution": null,
+        "created_at": "2026-07-23T10:27:08.738407+05:30",
+        "updated_at": "2026-07-23T10:27:08.738418+05:30",
+        "resolved_at": null
+      },
+      {
+        "id": "c105c4bf-ff45-4f35-be58-3cfb4e7dc8bf",
+        "employee_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "emp_name": "HR Admin",
+        "department": null,
+        "subject": "TEST_Status Update Ticket",
+        "description": "Test ticket for status update testing",
+        "priority": "high",
+        "status": "in_progress",
+        "assigned_to": null,
+        "resolution": null,
+        "created_at": "2026-07-23T10:27:11.120510+05:30",
+        "updated_at": "2026-07-23T10:27:12.294583+05:30",
+        "resolved_at": null
+      },
+      {
+        "id": "312fc14c-a93d-42ce-9876-ff24b2fe4c6d",
+        "employee_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "emp_name": "HR Admin",
+        "department": null,
+        "subject": "TEST_Onboarding Issue",
+        "description": "Test ticket for onboarding flow testing",
+        "priority": "medium",
+        "status": "open",
+        "assigned_to": null,
+        "resolution": null,
+        "created_at": "2026-07-23T10:29:06.983472+05:30",
+        "updated_at": "2026-07-23T10:29:06.983494+05:30",
+        "resolved_at": null
+      },
+      {
+        "id": "fdefdc38-1ebb-48dd-a03b-efa70ce368ec",
+        "employee_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "emp_name": "HR Admin",
+        "department": null,
+        "subject": "TEST_Status Update Ticket",
+        "description": "Test ticket for status update testing",
+        "priority": "high",
+        "status": "in_progress",
+        "assigned_to": null,
+        "resolution": null,
+        "created_at": "2026-07-23T10:29:09.327407+05:30",
+        "updated_at": "2026-07-23T10:29:10.500116+05:30",
+        "resolved_at": null
+      },
+      {
+        "id": "3c468420-e2ff-4145-814d-86456f58db93",
+        "employee_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "emp_name": "HR Admin",
+        "department": null,
+        "subject": "TEST_Onboarding Issue",
+        "description": "Test ticket for onboarding flow testing",
+        "priority": "medium",
+        "status": "open",
+        "assigned_to": null,
+        "resolution": null,
+        "created_at": "2026-07-23T10:30:53.689157+05:30",
+        "updated_at": "2026-07-23T10:30:53.689169+05:30",
+        "resolved_at": null
+      },
+      {
+        "id": "7d076583-b204-4f0c-87a6-8b671401f97b",
+        "employee_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "emp_name": "HR Admin",
+        "department": null,
+        "subject": "TEST_Status Update Ticket",
+        "description": "Test ticket for status update testing",
+        "priority": "high",
+        "status": "in_progress",
+        "assigned_to": null,
+        "resolution": null,
+        "created_at": "2026-07-23T10:30:56.038076+05:30",
+        "updated_at": "2026-07-23T10:30:57.210660+05:30",
+        "resolved_at": null
+      }
+    ],
+    "notifications": [
+      {
+        "id": "160e2815-a178-48d5-8251-1f8e8690ae02",
+        "user_id": "d6526851-3d39-4d46-b20b-5e1ba89760ba",
+        "title": "Operational Setup Required",
+        "message": "New employee Test Test joining. Prepare workstation, ID card, stationery & access setup.",
+        "type": "action",
+        "link": "/operational-checklist",
+        "read": false,
+        "created_at": "2026-04-25T23:07:19.072749+05:30"
+      },
+      {
+        "id": "b959de23-6ddf-4d48-9284-c9b4184c38d6",
+        "user_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "title": "New Employee Onboarded",
+        "message": "Test Test has been added to the system. Start verification & induction.",
+        "type": "action",
+        "link": "/verification",
+        "read": true,
+        "created_at": "2026-04-25T23:07:19.072620+05:30"
+      },
+      {
+        "id": "b70ce43c-0677-4135-8f2f-889515d29436",
+        "user_id": "d6526851-3d39-4d46-b20b-5e1ba89760ba",
+        "title": "Operational Setup Required",
+        "message": "New employee Test User joining. Prepare workstation, ID card, stationery & access setup.",
+        "type": "action",
+        "link": "/operational-checklist",
+        "read": false,
+        "created_at": "2026-04-30T15:09:26.195844+05:30"
+      },
+      {
+        "id": "dd8dcd7f-be81-441a-8475-27393911c55a",
+        "user_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "title": "New Employee Onboarded",
+        "message": "Test User has been added to the system. Start verification & induction.",
+        "type": "action",
+        "link": "/verification",
+        "read": false,
+        "created_at": "2026-04-30T15:09:26.210537+05:30"
+      },
+      {
+        "id": "a3c2b82d-725e-4081-af46-4f8e3eb64a83",
+        "user_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "title": "New Employee Onboarded",
+        "message": "Test Skip Onboarding has been added to the system. Start verification & induction.",
+        "type": "action",
+        "link": "/verification",
+        "read": false,
+        "created_at": "2026-04-28T20:53:40.886175+05:30"
+      },
+      {
+        "id": "6d2e95b9-d55f-4236-bb55-43f6eb47606f",
+        "user_id": "d6526851-3d39-4d46-b20b-5e1ba89760ba",
+        "title": "Operational Setup Required",
+        "message": "New employee Test Skip Onboarding joining. Prepare workstation, ID card, stationery & access setup.",
+        "type": "action",
+        "link": "/operational-checklist",
+        "read": false,
+        "created_at": "2026-04-28T20:53:40.887852+05:30"
+      },
+      {
+        "id": "fcc05962-febe-4ecb-8d6e-992cd242babe",
+        "user_id": "d6526851-3d39-4d46-b20b-5e1ba89760ba",
+        "title": "Operational Setup Required",
+        "message": "New employee Shift Test User joining. Prepare workstation, ID card, stationery & access setup.",
+        "type": "action",
+        "link": "/operational-checklist",
+        "read": false,
+        "created_at": "2026-04-30T23:03:37.949417+05:30"
+      },
+      {
+        "id": "5e0c5d92-1141-4083-a051-7aad26516dc5",
+        "user_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "title": "New Employee Onboarded",
+        "message": "Shift Test User has been added to the system. Start verification & induction.",
+        "type": "action",
+        "link": "/verification",
+        "read": false,
+        "created_at": "2026-04-30T23:03:37.956167+05:30"
+      },
+      {
+        "id": "ec7ab913-0fc3-4b2e-8694-743051860b7d",
+        "user_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "title": "New Employee Onboarded",
+        "message": "Shift Test User has been added to the system. Start verification & induction.",
+        "type": "action",
+        "link": "/verification",
+        "read": false,
+        "created_at": "2026-04-30T23:05:50.981142+05:30"
+      },
+      {
+        "id": "b8af8acb-a1cc-4345-9773-1490bf593bad",
+        "user_id": "d6526851-3d39-4d46-b20b-5e1ba89760ba",
+        "title": "Operational Setup Required",
+        "message": "New employee Shift Test User joining. Prepare workstation, ID card, stationery & access setup.",
+        "type": "action",
+        "link": "/operational-checklist",
+        "read": false,
+        "created_at": "2026-04-30T23:05:50.982685+05:30"
+      },
+      {
+        "id": "28bfd87b-48ad-489f-87b6-d59c9842dfdd",
+        "user_id": "1eb1c53f-6dfb-466b-83f2-e1bf72bfa38f",
+        "title": "New Employee Onboarded",
+        "message": "Bypass Test User has been added to the system. Start verification & induction.",
+        "type": "action",
+        "link": "/verification",
+        "read": false,
+        "created_at": "2026-05-08T20:47:45.785008+05:30"
+      },
+      {
+        "id": "a1dd2edd-49f4-4f0e-b6cc-726d742e9eb5",
+        "user_id": "d6526851-3d39-4d46-b20b-5e1ba89760ba",
+        "title": "Operational Setup Required",
+        "message": "New employee Bypass Test User joining. Prepare workstation, ID card, stationery & access setup.",
+        "type": "action",
+        "link": "/operational-checklist",
+        "read": false,
+        "created_at": "2026-05-08T20:47:45.794138+05:30"
+      }
+    ],
+    "users": [
+      {
+        "id": "e5492f79-8c9c-4379-a1cd-c00d2dd43f59",
+        "username": "shifttest3",
+        "email": "shifttest3@example.local",
+        "password_hash": "60f4a29c1eac008b382095ed737874b5a4e740b0ed78ddc96d02eaa997eeb68f",
+        "name": "Shift Test User",
+        "role": "employee",
+        "employee_id": "446d357f-72d2-4c81-9cf1-d164f774bd4e",
+        "department": "Research Unit",
+        "team": "Unassigned",
+        "onboarding_status": "approved",
+        "is_first_login": false,
+        "created_at": "2026-04-30T23:05:47.007511+05:30",
+        "is_active": true
+      }
+    ],
+    "employee_info_fields": []
+  }
+}

@@ -1,0 +1,1056 @@
+{
+  "database": "hrms_blubridge",
+  "created_at": "2026-12-29T10:05:18.138891",
+  "employees": [
+    {
+      "id": "03ebe6f9-1499-43da-a7c2-fd96a4117e06",
+      "custom_employee_id": "PL-03ebe6",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "1a9ae0fa-fdf9-4673-a4c1-4d635b05eb9e",
+      "custom_employee_id": "PL-1a9ae0",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "57c016b7-a808-46a0-b2d7-7ecc2821a80a",
+      "custom_employee_id": "AP-57c016",
+      "full_name": "Approval LOP Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Support Staff",
+      "shift_type": "Custom",
+      "custom_login_time": "09:00",
+      "custom_logout_time": "18:00",
+      "late_grace_minutes": 0,
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "d1b8e7ad-c92e-4546-a8c2-c4e89e3f2638",
+      "custom_employee_id": "AP-d1b8e7",
+      "full_name": "Approval LOP Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Support Staff",
+      "shift_type": "Custom",
+      "custom_login_time": "09:00",
+      "custom_logout_time": "18:00",
+      "late_grace_minutes": 0,
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "42a7387a-7f24-4813-8ac9-3925de30ef58",
+      "custom_employee_id": "AP-42a738",
+      "full_name": "Approval LOP Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Support Staff",
+      "shift_type": "Custom",
+      "custom_login_time": "09:00",
+      "custom_logout_time": "18:00",
+      "late_grace_minutes": 0,
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "31d91b33-b079-48f3-9437-d0640f9b7a5c",
+      "custom_employee_id": "PL-31d91b",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "e7a9261f-78e0-41d1-aa5f-d806ce205915",
+      "custom_employee_id": "PL-e7a926",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "ea483e0b-6f9e-4fb2-8317-f319fb1c49ac",
+      "custom_employee_id": "PL-ea483e",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "9e5d18b1-0b82-43b4-97b7-d4c96839780e",
+      "custom_employee_id": "AP-9e5d18",
+      "full_name": "Approval LOP Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Support Staff",
+      "shift_type": "Custom",
+      "custom_login_time": "09:00",
+      "custom_logout_time": "18:00",
+      "late_grace_minutes": 0,
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "fefae479-0203-40cc-8af3-4f4ffb334771",
+      "custom_employee_id": "AP-fefae4",
+      "full_name": "Approval LOP Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Support Staff",
+      "shift_type": "Custom",
+      "custom_login_time": "09:00",
+      "custom_logout_time": "18:00",
+      "late_grace_minutes": 0,
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "ac553208-2288-4f10-bcfb-5dada8597847",
+      "custom_employee_id": "PL-ac5532",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "2f78f705-3570-481f-afa2-8d74a6473583",
+      "custom_employee_id": "AP-2f78f7",
+      "full_name": "Approval LOP Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Support Staff",
+      "shift_type": "Custom",
+      "custom_login_time": "09:00",
+      "custom_logout_time": "18:00",
+      "late_grace_minutes": 0,
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "56139ab5-bd0a-4576-8824-2538bdbad8b8",
+      "custom_employee_id": "PL-56139a",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "e88a8e74-12ff-4dd1-8a97-dd3b46a2c2c1",
+      "custom_employee_id": "PL-e88a8e",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "d6c493e1-19f5-4c7c-a0e2-13f3d5d4e28e",
+      "custom_employee_id": "PL-d6c493",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    },
+    {
+      "id": "4d6a9a92-278c-454e-9652-f8e507253a58",
+      "custom_employee_id": "PL-4d6a9a",
+      "full_name": "Pending Leave Test",
+      "employment_type": "Full-time",
+      "employee_status": "Active",
+      "department": "Research Unit",
+      "shift_type": "Custom",
+      "custom_login_time": "10:00",
+      "custom_logout_time": "21:00",
+      "date_of_joining": "2026-01-01",
+      "is_deleted": false
+    }
+  ],
+  "dependents": {
+    "operational_checklists|employee_id": [
+      {
+        "id": "8eaf6af2-aaab-4f1e-a15c-486c00b4ace3",
+        "employee_id": "03ebe6f9-1499-43da-a7c2-fd96a4117e06",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:31:57.842080+05:30",
+        "updated_at": "2026-12-29T15:31:57.842083+05:30"
+      },
+      {
+        "id": "eb33bf3f-570b-4c72-bd34-eaafcb3d2de3",
+        "employee_id": "1a9ae0fa-fdf9-4673-a4c1-4d635b05eb9e",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:31:58.313152+05:30",
+        "updated_at": "2026-12-29T15:31:58.313155+05:30"
+      },
+      {
+        "id": "01c4519e-66e2-44e6-b1c0-396483a552c0",
+        "employee_id": "2f78f705-3570-481f-afa2-8d74a6473583",
+        "emp_name": "Approval LOP Test",
+        "department": "Support Staff",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:03.025731+05:30",
+        "updated_at": "2026-12-29T15:32:03.025735+05:30"
+      },
+      {
+        "id": "09a7c8d2-72d0-415a-bf15-da767ca5d664",
+        "employee_id": "31d91b33-b079-48f3-9437-d0640f9b7a5c",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:00.192601+05:30",
+        "updated_at": "2026-12-29T15:32:00.192604+05:30"
+      },
+      {
+        "id": "22d877fe-af8b-4c9e-937e-9de75a0b1d7a",
+        "employee_id": "42a7387a-7f24-4813-8ac9-3925de30ef58",
+        "emp_name": "Approval LOP Test",
+        "department": "Support Staff",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:31:59.722880+05:30",
+        "updated_at": "2026-12-29T15:31:59.722883+05:30"
+      },
+      {
+        "id": "ad6bab96-6906-4396-b93a-c24228778a36",
+        "employee_id": "4d6a9a92-278c-454e-9652-f8e507253a58",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:04.917771+05:30",
+        "updated_at": "2026-12-29T15:32:04.917774+05:30"
+      },
+      {
+        "id": "91efccb6-7875-43c1-8490-40fb9def6ab3",
+        "employee_id": "56139ab5-bd0a-4576-8824-2538bdbad8b8",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:03.495815+05:30",
+        "updated_at": "2026-12-29T15:32:03.495818+05:30"
+      },
+      {
+        "id": "8f5fa787-c4c5-4214-9ecb-cee566af8b4f",
+        "employee_id": "57c016b7-a808-46a0-b2d7-7ecc2821a80a",
+        "emp_name": "Approval LOP Test",
+        "department": "Support Staff",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:31:58.783252+05:30",
+        "updated_at": "2026-12-29T15:31:58.783255+05:30"
+      },
+      {
+        "id": "192b52e1-a339-4ab5-9291-ad437e828622",
+        "employee_id": "9e5d18b1-0b82-43b4-97b7-d4c96839780e",
+        "emp_name": "Approval LOP Test",
+        "department": "Support Staff",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:01.603381+05:30",
+        "updated_at": "2026-12-29T15:32:01.603383+05:30"
+      },
+      {
+        "id": "eb91cdc9-90c4-4f5f-95b6-8e01420bdd6a",
+        "employee_id": "ac553208-2288-4f10-bcfb-5dada8597847",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:02.555632+05:30",
+        "updated_at": "2026-12-29T15:32:02.555640+05:30"
+      },
+      {
+        "id": "a6b16e58-2cac-412d-ae1f-e8e4f1b8e416",
+        "employee_id": "d1b8e7ad-c92e-4546-a8c2-c4e89e3f2638",
+        "emp_name": "Approval LOP Test",
+        "department": "Support Staff",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:31:59.252829+05:30",
+        "updated_at": "2026-12-29T15:31:59.252833+05:30"
+      },
+      {
+        "id": "ffd3d19f-5749-4206-98f8-047ddbe06613",
+        "employee_id": "d6c493e1-19f5-4c7c-a0e2-13f3d5d4e28e",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:04.446848+05:30",
+        "updated_at": "2026-12-29T15:32:04.446851+05:30"
+      },
+      {
+        "id": "dcb9ca37-cbab-4cb0-b2a9-2ce77cfa8491",
+        "employee_id": "e7a9261f-78e0-41d1-aa5f-d806ce205915",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:00.663746+05:30",
+        "updated_at": "2026-12-29T15:32:00.663749+05:30"
+      },
+      {
+        "id": "968cc1b5-179b-4363-9a3f-f150febf5774",
+        "employee_id": "e88a8e74-12ff-4dd1-8a97-dd3b46a2c2c1",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:03.966035+05:30",
+        "updated_at": "2026-12-29T15:32:03.966038+05:30"
+      },
+      {
+        "id": "7d586ac3-3503-4273-97c5-58204ae0c374",
+        "employee_id": "ea483e0b-6f9e-4fb2-8317-f319fb1c49ac",
+        "emp_name": "Pending Leave Test",
+        "department": "Research Unit",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:01.133429+05:30",
+        "updated_at": "2026-12-29T15:32:01.133432+05:30"
+      },
+      {
+        "id": "90ef9aae-45bd-4c5b-9c76-f8908ad896b6",
+        "employee_id": "fefae479-0203-40cc-8af3-4f4ffb334771",
+        "emp_name": "Approval LOP Test",
+        "department": "Support Staff",
+        "designation": null,
+        "items": [
+          {
+            "key": "workstation_setup",
+            "label": "Workstation Ready (desk, chair, system/laptop)",
+            "category": "Infrastructure"
+          },
+          {
+            "key": "stationery_issued",
+            "label": "Stationery & Supplies Issued (notebooks, pens)",
+            "category": "Stationery"
+          },
+          {
+            "key": "id_card_issued",
+            "label": "ID Card Issued",
+            "category": "Stationery"
+          },
+          {
+            "key": "attendance_configured",
+            "label": "Attendance Device Configured (biometric/login)",
+            "category": "Access"
+          },
+          {
+            "key": "access_card_setup",
+            "label": "Access Card / Entry Permissions Issued",
+            "category": "Access"
+          },
+          {
+            "key": "system_access_verified",
+            "label": "System Access Created & Verified",
+            "category": "IT"
+          },
+          {
+            "key": "role_access_confirmed",
+            "label": "Role-based Access Confirmed",
+            "category": "IT"
+          },
+          {
+            "key": "hr_coordination_complete",
+            "label": "HR Coordination for Joining Readiness",
+            "category": "Coordination"
+          }
+        ],
+        "status": "pending",
+        "created_at": "2026-12-29T15:32:02.084115+05:30",
+        "updated_at": "2026-12-29T15:32:02.084118+05:30"
+      }
+    ]
+  }
+}

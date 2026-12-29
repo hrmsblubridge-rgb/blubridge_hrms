@@ -4610,3 +4610,40 @@ configuration and every employee value exactly as they were (verified in the bro
   duplicate-option rejection, Cancel safety and the employee checkbox group.
 - `DB_NAME` was switched to `hrms_aei_test` for the browser/API run and restored to
   `hrms_blubridge` afterwards.
+
+---
+
+## 2026-12-29 (b) — Synthetic test data cleanup + permanent testing safeguard
+
+### Cleanup performed on `hrms_blubridge` (recovery backups in /app/memory/backups/)
+| Module | Removed | Provenance |
+|---|---|---|
+| Employees | 22 (6 originally visible + 16 created by re-running the same fixtures during this session) | `custom_employee_id` prefix `PL-`/`AP-` from `tests/test_payroll_pending_leave.py` and `tests/test_payroll_approval_lop.py`, AND no employee code, AND no official email, AND no designation |
+| Operational checklists | 22 | auto-created rows belonging only to those employees |
+| Tickets (IT/Issue) | 6 | subject prefix `TEST_` + fixture description + employee reference no longer exists |
+| Notifications | 12 | onboarding announcements for employees that never existed (Test Test, Test User, Test Skip Onboarding, Shift Test User, Bypass Test User) |
+| User accounts | 1 | `shifttest3@example.local`, no employee record, zero dependents |
+
+Employees went 181 → 175 (all 175 now have an HR-issued employee code). Three entries were
+written to `employee_deletion_audit`. No collection was dropped and nothing was deleted by
+name pattern alone.
+
+### Reported, NOT changed (genuine records touched by past QA)
+- Star adjustments labelled "QA test" on **Aparna A (EMP0004)** — affects a real star balance.
+- "TEST iter42" leave and late records on **Kasper (EMP0050)**.
+- Login display name "Test User" on the genuine account of **Venkata Chaithanya Y (EMP0034)**.
+- A form-builder field labelled "test" (created 2026-12-29 13:34 via the UI) — already
+  archived, no employee values, retained.
+- 19 orphan `onboarding` rows and other orphan references left by normal HR deletions.
+
+### Permanent safeguard (see /app/memory/testing_safeguards.md)
+- `backend/tests/conftest.py` now redirects every pytest session to an isolated database
+  (`hrms_test_session`), including module-level `db` handles captured by old fixtures,
+  stubs email delivery, tags the run and sweeps before and after — pass, fail or interrupt.
+- `backend/tests/isolated_runtime.py` provides the same guarantees for standalone scripts,
+  with `test_run_id` tagging and atexit/signal cleanup.
+- `backend/tests/test_testing_safeguard.py` (4/4) proves a write through a module-level
+  handle never reaches `hrms_blubridge`.
+- The two offending payroll suites now pass (5/5) and leave zero residue.
+- Cleanup tooling: `tests/inventory_test_data.py`, `tests/cleanup_synthetic_records.py`,
+  `tests/cleanup_module_residue.py` (dry run by default, backup + audit on `--apply`).
