@@ -1,17 +1,17 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
-import { Loader2, Download, Eye, RotateCcw, ShieldCheck, Plus, Archive, Undo2 } from 'lucide-react';
+import { Loader2, Download, Eye, RotateCcw, ShieldCheck, Plus, Archive, Undo2, Pencil } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Badge } from './ui/badge';
 import { Textarea } from './ui/textarea';
-import { Checkbox } from './ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
 import { useAuth } from '../contexts/AuthContext';
 import { DynamicField } from './AdditionalInfoForm';
+import { FieldConfigDialog } from './FieldConfigDialog';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 const TONE = {
@@ -21,7 +21,10 @@ const TONE = {
   returned: 'bg-rose-50 text-rose-700 border-rose-200',
   verified: 'bg-emerald-50 text-emerald-700 border-emerald-200',
 };
-const TYPES = ['text', 'textarea', 'number', 'email', 'phone', 'date', 'dropdown', 'checkbox'];
+const TYPE_LABELS = {
+  text: 'Single-line Text', textarea: 'Multiline Text', number: 'Number', email: 'Email',
+  phone: 'Phone Number', date: 'Date', dropdown: 'Dropdown', checkbox: 'Checkbox',
+};
 
 /** HR/Admin: review, edit, return and verify Additional Employee Information,
  *  plus the dynamic field configuration. Reuses the existing table/modal design. */
@@ -39,7 +42,9 @@ export const AdditionalInfoAdmin = () => {
   const [values, setValues] = useState({});
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
-  const [newField, setNewField] = useState({ label: '', type: 'text', required: false });
+  const [configOpen, setConfigOpen] = useState(false);
+  const [editField, setEditField] = useState(null);
+  const [types, setTypes] = useState([]);
   const [showBuilder, setShowBuilder] = useState(false);
 
   const load = useCallback(async () => {
@@ -52,6 +57,7 @@ export const AdditionalInfoAdmin = () => {
       setRows(a.data.rows || []);
       setFields(a.data.fields || []);
       setAllFields(b.data.fields || []);
+      setTypes(b.data.types || []);
     } catch { setRows([]); } finally { setLoading(false); }
   }, [getAuthHeaders, status, search]);
 
@@ -178,60 +184,65 @@ export const AdditionalInfoAdmin = () => {
 
       {showBuilder && (
         <div className="card-premium p-4 sm:p-5" data-testid="ai-form-builder">
-          <h4 className="text-sm font-semibold text-slate-800 mb-3">Additional Information field configuration</h4>
-          <div className="flex flex-wrap items-end gap-2 mb-4">
-            <div><Label className="text-xs">Field label</Label>
-              <Input value={newField.label} onChange={(e) => setNewField({ ...newField, label: e.target.value })}
-                className="rounded-lg h-9 w-56" data-testid="ai-new-field-label" /></div>
-            <div><Label className="text-xs">Type</Label>
-              <Select value={newField.type} onValueChange={(v) => setNewField({ ...newField, type: v })}>
-                <SelectTrigger className="rounded-lg h-9 w-40" data-testid="ai-new-field-type"><SelectValue /></SelectTrigger>
-                <SelectContent>{TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
-              </Select></div>
-            <label className="flex items-center gap-2 text-xs text-slate-600 h-9">
-              <Checkbox checked={newField.required} onCheckedChange={(v) => setNewField({ ...newField, required: !!v })}
-                data-testid="ai-new-field-required" /> Mandatory
-            </label>
-            <Button className="rounded-lg h-9 bg-[#063c88]" disabled={busy || !newField.label.trim()}
-              onClick={() => act(() => axios.post(`${API}/admin/additional-info-fields`, newField, { headers: getAuthHeaders() })
-                .then(() => setNewField({ label: '', type: 'text', required: false })), 'Field added')}
-              data-testid="ai-add-field"><Plus className="w-4 h-4 mr-1" /> Add field</Button>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+              <h4 className="text-sm font-semibold text-slate-800">
+                Additional Information field configuration
+              </h4>
+              <p className="text-[11px] text-slate-500">
+                Label, type, mandatory status, display order and the options employees can choose from.
+              </p>
+            </div>
+            <Button className="rounded-lg h-9 bg-[#063c88] hover:bg-[#052e68]"
+              onClick={() => { setEditField(null); setConfigOpen(true); }}
+              data-testid="ai-add-field"><Plus className="w-4 h-4 mr-1" /> Add Field</Button>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-[12px]" data-testid="ai-fields-table">
               <thead className="bg-slate-50 text-slate-600"><tr>
                 <th className="px-3 py-2 text-left">Label</th><th className="px-3 py-2 text-left">Type</th>
+                <th className="px-3 py-2 text-left">Options</th>
                 <th className="px-3 py-2 text-center">Mandatory</th><th className="px-3 py-2 text-center">Order</th>
                 <th className="px-3 py-2 text-left">State</th><th className="px-3 py-2 text-center">Action</th>
               </tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {allFields.map((f) => (
-                  <tr key={f.id} data-testid={`ai-field-row-${f.id}`}>
-                    <td className="px-3 py-2">
-                      <Input defaultValue={f.label} className="h-8 rounded-lg text-[12px]"
-                        onBlur={(e) => e.target.value !== f.label && act(() => axios.put(
-                          `${API}/admin/additional-info-fields/${f.id}`,
-                          { label: e.target.value, config_version: f.config_version }, { headers: getAuthHeaders() }), 'Label updated')}
-                        data-testid={`ai-field-label-${f.id}`} />
+                  <tr key={f.id} className="hover:bg-slate-50" data-testid={`ai-field-row-${f.id}`}>
+                    <td className="px-3 py-2 font-medium text-slate-800" data-testid={`ai-field-label-${f.id}`}>
+                      {f.label}
                     </td>
-                    <td className="px-3 py-2 text-slate-600">{f.type}{f.access === 'sensitive' && <Badge className="ml-2 bg-rose-50 text-rose-700 border-rose-200 text-[10px]">restricted</Badge>}</td>
-                    <td className="px-3 py-2 text-center">
-                      <Checkbox checked={!!f.required} data-testid={`ai-field-required-${f.id}`}
-                        onCheckedChange={(v) => act(() => axios.put(`${API}/admin/additional-info-fields/${f.id}`,
-                          { required: !!v, config_version: f.config_version }, { headers: getAuthHeaders() }), 'Updated')} />
+                    <td className="px-3 py-2 text-slate-600">
+                      {TYPE_LABELS[f.type] || f.type}
+                      {f.access === 'sensitive' && (
+                        <Badge className="ml-2 bg-rose-50 text-rose-700 border-rose-200 text-[10px]">protected</Badge>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-slate-500" data-testid={`ai-field-options-${f.id}`}>
+                      {(f.active_options || []).length
+                        ? (f.active_options || []).map((o) => o.label).join(', ')
+                        : '—'}
+                    </td>
+                    <td className="px-3 py-2 text-center" data-testid={`ai-field-required-${f.id}`}>
+                      {f.required ? 'Yes' : 'No'}
                     </td>
                     <td className="px-3 py-2 text-center text-slate-500">{f.order}</td>
                     <td className="px-3 py-2">{f.archived
                       ? <Badge className="bg-slate-100 text-slate-500 border-slate-200 text-[10px]">Archived</Badge>
-                      : <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">Active</Badge>}</td>
-                    <td className="px-3 py-2 text-center">
-                      {f.archived
+                      : f.active === false
+                        ? <Badge className="bg-amber-50 text-amber-700 border-amber-200 text-[10px]">Hidden</Badge>
+                        : <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">Active</Badge>}</td>
+                    <td className="px-3 py-2 text-center whitespace-nowrap">
+                      <Button size="sm" variant="outline" className="rounded-lg h-7 mr-1"
+                        onClick={() => { setEditField(f); setConfigOpen(true); }}
+                        data-testid={`ai-edit-field-${f.id}`}>
+                        <Pencil className="w-3 h-3 mr-1" /> Edit</Button>
+                      {f.access !== 'sensitive' && (f.archived
                         ? <Button size="sm" variant="outline" className="rounded-lg h-7" data-testid={`ai-restore-${f.id}`}
                           onClick={() => act(() => axios.post(`${API}/admin/additional-info-fields/${f.id}/restore`, {}, { headers: getAuthHeaders() }), 'Field restored')}>
                           <Undo2 className="w-3 h-3 mr-1" /> Restore</Button>
                         : <Button size="sm" variant="outline" className="rounded-lg h-7" data-testid={`ai-archive-${f.id}`}
                           onClick={() => act(() => axios.delete(`${API}/admin/additional-info-fields/${f.id}`, { headers: getAuthHeaders() }), 'Field archived — employee values kept')}>
-                          <Archive className="w-3 h-3 mr-1" /> Archive</Button>}
+                          <Archive className="w-3 h-3 mr-1" /> Archive</Button>)}
                     </td>
                   </tr>
                 ))}
@@ -240,10 +251,40 @@ export const AdditionalInfoAdmin = () => {
           </div>
           <p className="text-[11px] text-slate-500 mt-3">
             Archiving hides a field from new forms; every stored employee value, submission and audit entry is retained.
-            Renaming or retyping a field keeps its identity, so existing values stay attached.
+            Renaming, retyping or re-ordering a field keeps its identity, so existing values stay attached.
           </p>
         </div>
       )}
+
+      <FieldConfigDialog
+        open={configOpen}
+        field={editField}
+        types={types}
+        nextOrder={allFields.length + 1}
+        busy={busy}
+        onClose={() => { setConfigOpen(false); setEditField(null); }}
+        onSave={async (payload, setError) => {
+          setBusy(true);
+          try {
+            if (editField) {
+              await axios.put(`${API}/admin/additional-info-fields/${editField.id}`, payload,
+                { headers: getAuthHeaders() });
+              toast.success('Field configuration saved');
+            } else {
+              await axios.post(`${API}/admin/additional-info-fields`, payload,
+                { headers: getAuthHeaders() });
+              toast.success('Field added');
+            }
+            setConfigOpen(false);
+            setEditField(null);
+            await load();
+          } catch (e) {
+            // A failed save leaves the stored configuration exactly as it was.
+            setError(e.response?.data?.detail
+              || 'The configuration could not be saved. Nothing was changed.');
+          } finally { setBusy(false); }
+        }}
+      />
 
       <Dialog open={!!open} onOpenChange={(o) => { if (!o) { openRef.current = null; setOpen(null); setDetail(null); } }}>
         <DialogContent className="bg-[#fffdf7] rounded-2xl max-w-3xl max-h-[88vh] overflow-y-auto" data-testid="ai-review-dialog">
@@ -273,7 +314,9 @@ export const AdditionalInfoAdmin = () => {
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-3" data-testid="ai-archived-values">
                   <p className="text-[11px] font-medium text-slate-600 mb-1">Archived fields (historical values retained)</p>
                   {detail.archived_fields.map((f) => (
-                    <p key={f.id} className="text-[11px] text-slate-500">{f.label}: {String(detail.values[f.id] ?? '—')}</p>
+                    <p key={f.id} className="text-[11px] text-slate-500">
+                      {f.label}: {(detail.display_values || {})[f.id] || String(detail.values[f.id] ?? '—')}
+                    </p>
                   ))}
                 </div>
               )}

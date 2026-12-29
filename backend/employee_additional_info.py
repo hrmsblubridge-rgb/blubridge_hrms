@@ -83,9 +83,104 @@ def mask(kind: str, plain: str) -> str:
     return (plain[:2] + "X" * max(0, len(plain) - 5) + plain[-3:]) if len(plain) > 5 else "XXXXX"
 
 
+# ---------------------------------------------------------------- options
+def norm_options(raw) -> list:
+    """Accepts the legacy ["A+", "B+"] shape and the current
+    [{"id","label","order","archived"}] shape and always returns the latter.
+    A legacy option keeps its label as its id, so employee values stored against the
+    old labels stay associated even after the label is renamed."""
+    out = []
+    for i, opt in enumerate(raw or [], start=1):
+        if isinstance(opt, dict):
+            oid = str(opt.get("id") or opt.get("label") or "").strip()
+            if not oid:
+                continue
+            out.append({"id": oid, "label": (opt.get("label") or oid).strip(),
+                        "order": int(opt.get("order") or i),
+                        "archived": bool(opt.get("archived"))})
+        else:
+            label = str(opt).strip()
+            if label:
+                out.append({"id": label, "label": label, "order": i, "archived": False})
+    return sorted(out, key=lambda o: o["order"])
+
+
+def field_options(field: dict) -> list:
+    return norm_options(field.get("options"))
+
+
+def active_options(field: dict) -> list:
+    return [o for o in field_options(field) if not o.get("archived")]
+
+
+def is_option_field(field: dict) -> bool:
+    """A dropdown is always option based; a checkbox is a group only when options exist,
+    so an existing standalone boolean checkbox keeps working unchanged."""
+    t = field.get("type")
+    return t == "dropdown" or (t == "checkbox" and bool(active_options(field)))
+
+
+def clean_options(raw, label: str) -> list:
+    """Validates an administrator's option list: trims, rejects blank, whitespace-only
+    and duplicate values, and keeps the stable id of every existing option."""
+    cleaned, seen = [], set()
+    for i, raw_opt in enumerate(raw or [], start=1):
+        opt = raw_opt if isinstance(raw_opt, dict) else {"label": str(raw_opt)}
+        text = re.sub(r"\s+", " ", str(opt.get("label") or "")).strip()
+        if not text:
+            raise HTTPException(status_code=400, detail=(
+                f"{label}: an option cannot be blank. Remove it or give it a value."))
+        key = text.casefold()
+        if key in seen and not opt.get("archived"):
+            raise HTTPException(status_code=400, detail=(
+                f"{label}: '{text}' is listed more than once. Each option must be unique."))
+        seen.add(key)
+        cleaned.append({"id": str(opt.get("id") or text), "label": text, "order": i,
+                        "archived": bool(opt.get("archived"))})
+    return cleaned
+
+
+def display_value(field: dict, value):
+    """The human text for a stored value: option labels for option based fields, the raw
+    value for anything else, and the value itself for a legacy entry that no longer
+    matches a configured option."""
+    if value in (None, ""):
+        return ""
+    labels = {o["id"]: o["label"] for o in field_options(field)}
+    if isinstance(value, list):
+        return ", ".join(str(labels.get(v, v)) for v in value)
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    return str(labels.get(value, value))
+
+
 # ---------------------------------------------------------------- validation
+def is_blank(value) -> bool:
+    if isinstance(value, list):
+        return len([v for v in value if str(v).strip()]) == 0
+    if isinstance(value, bool):
+        return False
+    return value is None or str(value).strip() == ""
+
+
+def _check_options(field: dict, value, label: str) -> Optional[str]:
+    allowed = {o["id"] for o in active_options(field)}
+    chosen = value if isinstance(value, list) else [value]
+    unknown = [c for c in chosen if c not in allowed]
+    if unknown:
+        return (f"{label}: '{unknown[0]}' is not one of the current options. "
+                "Choose one of the configured options.")
+    return None
+
+
 def validate(field: dict, value) -> Optional[str]:
     label, ftype = field["label"], field["type"]
+    # A checkbox GROUP (a checkbox field with configured options) carries a list of
+    # option ids; a standalone boolean checkbox keeps its existing semantics.
+    if isinstance(value, list):
+        if field.get("required") and is_blank(value):
+            return f"{label}: select at least one option."
+        return None if is_blank(value) else _check_options(field, value, label)
     empty = value is None or (isinstance(value, str) and not value.strip())
     if field.get("required") and ftype != "checkbox" and empty:
         return f"{label} is required."
@@ -109,12 +204,14 @@ def validate(field: dict, value) -> Optional[str]:
                 return f"{label} cannot be a future date."
         except ValueError:
             return f"{label} must be a valid date."
-    if ftype == "dropdown" and field.get("options") and v not in field["options"]:
-        return f"{label}: '{v}' is not one of the current options."
+    if is_option_field(field):
+        return _check_options(field, v, label)
     return None
 
 
 def normalise(field: dict, value):
+    if isinstance(value, list):
+        return [v.strip() if isinstance(v, str) else v for v in value if str(v).strip()]
     if field.get("validation") == "pan" and isinstance(value, str):
         return value.strip().upper()
     if field.get("validation") == "aadhaar" and isinstance(value, str):
@@ -139,13 +236,24 @@ async def seed_fields():
     await _db()[SUBS].create_index("employee_id", unique=True)
 
 
+def shape(field: dict) -> dict:
+    """The field as the UI and the validators see it: options always in the
+    {id,label,order,archived} shape, plus the derived option helpers."""
+    opts = field_options(field)
+    return {**field, "options": opts,
+            "active_options": [o for o in opts if not o.get("archived")],
+            "option_based": is_option_field({**field, "options": opts})}
+
+
 async def active_fields() -> list:
-    return await _db()[FIELDS].find({"archived": {"$ne": True}, "active": True},
+    rows = await _db()[FIELDS].find({"archived": {"$ne": True}, "active": True},
                                     {"_id": 0}).sort("order", 1).to_list(200)
+    return [shape(f) for f in rows]
 
 
 async def all_fields() -> list:
-    return await _db()[FIELDS].find({}, {"_id": 0}).sort("order", 1).to_list(200)
+    rows = await _db()[FIELDS].find({}, {"_id": 0}).sort("order", 1).to_list(200)
+    return [shape(f) for f in rows]
 
 
 async def schema_version() -> str:
@@ -179,15 +287,24 @@ async def get_submission(employee_id: str, reveal: bool = False) -> dict:
     active = [f for f in fields if not f.get("archived") and f.get("active")]
     if not sub:
         return {"employee_id": employee_id, "status": NOT_SUBMITTED,
-                "status_label": STATUS_LABEL[NOT_SUBMITTED], "values": {}, "fields": active,
+                "status_label": STATUS_LABEL[NOT_SUBMITTED], "values": {},
+                "display_values": {}, "legacy_values": [], "fields": active,
                 "archived_fields": [], "history": [], "schema_version": await schema_version()}
     values = await read_values(sub, fields, reveal)
     legacy = [f for f in fields if (f.get("archived") or not f.get("active"))
               and f["id"] in (sub.get("values") or {})]
+    by_id = {f["id"]: f for f in fields}
+    display = {fid: display_value(by_id[fid], v) for fid, v in values.items() if fid in by_id}
+    # A value stored against an option that was since removed, or captured before the
+    # field became option based, is kept and flagged rather than rewritten.
+    legacy_values = [fid for fid, v in values.items()
+                     if fid in by_id and is_option_field(by_id[fid]) and not is_blank(v)
+                     and [c for c in (v if isinstance(v, list) else [v])
+                          if c not in {o["id"] for o in active_options(by_id[fid])}]]
     return {**{k: v for k, v in sub.items() if k != "values"},
             "status_label": STATUS_LABEL.get(sub.get("status"), sub.get("status")),
-            "values": values, "fields": active, "archived_fields": legacy,
-            "sensitive_masked": not reveal}
+            "values": values, "display_values": display, "legacy_values": legacy_values,
+            "fields": active, "archived_fields": legacy, "sensitive_masked": not reveal}
 
 
 async def save_submission(employee_id: str, emp: dict, payload: dict, submit: bool,
@@ -219,9 +336,13 @@ async def save_submission(employee_id: str, emp: dict, payload: dict, submit: bo
         values[fid] = encrypt(str(value)) if (_is_sensitive(f) and value not in (None, "")) else value
     if submit:
         for f in fields:
-            if f.get("required") and not str((payload or {}).get(f["id"], "") or "").strip():
-                if f["id"] not in values or values[f["id"]] in (None, ""):
-                    errors.append(f"{f['label']} is required.")
+            if not f.get("required"):
+                continue
+            if f.get("type") == "checkbox" and not is_option_field(f):
+                continue  # a standalone boolean checkbox keeps its own semantics
+            if is_blank(values.get(f["id"])):
+                errors.append(f"{f['label']}: select at least one option."
+                              if is_option_field(f) else f"{f['label']} is required.")
     if errors:
         unique = sorted(set(errors))
         detail = "; ".join(unique[:6])
@@ -331,7 +452,10 @@ async def export_excel(rows: list, fields: list, include_sensitive: bool) -> byt
         line = [_safe(r.get("emp_code")), _safe(r.get("emp_name")), _safe(r.get("department")),
                 _safe(r.get("team")), STATUS_LABEL.get(r.get("status"), r.get("status"))]
         for f in fields:
-            line.append(_safe((r.get("values") or {}).get(f["id"], "")))
+            raw = (r.get("values") or {}).get(f["id"], "")
+            # Sensitive values arrive already masked or revealed; everything else is
+            # rendered through the option labels so no internal id reaches the sheet.
+            line.append(_safe(raw if _is_sensitive(f) else display_value(f, raw)))
         ws.append(line)
     for col in ws.iter_cols(min_row=2):
         for cell in col:
@@ -539,8 +663,12 @@ def get_router(deps: dict) -> APIRouter:
             raise HTTPException(status_code=400, detail="A field label is required.")
         if ftype not in TYPES:
             raise HTTPException(status_code=400, detail=f"Unsupported field type '{ftype}'.")
+        options = clean_options(body.get("options"), label) if body.get("options") else None
+        if ftype == "dropdown" and not [o for o in (options or []) if not o["archived"]]:
+            raise HTTPException(status_code=400, detail=(
+                f"{label}: a dropdown needs at least one option. Add an option and save again."))
         doc = {"id": str(uuid.uuid4()), "label": label, "type": ftype,
-               "required": bool(body.get("required")), "options": body.get("options") or None,
+               "required": bool(body.get("required")), "options": options,
                "order": int(body.get("order") or (len(await all_fields()) + 1)),
                "validation": None, "access": body.get("access") or None,
                "active": True, "archived": False, "config_version": 1,
@@ -548,7 +676,7 @@ def get_router(deps: dict) -> APIRouter:
                "history": [{"action": "created", "by_name": current_user.get("full_name"),
                             "at": _now().isoformat()}]}
         await _db()[FIELDS].insert_one(dict(doc))
-        return {"field": {k: v for k, v in doc.items() if k != "_id"},
+        return {"field": shape({k: v for k, v in doc.items() if k != "_id"}),
                 "schema_version": await schema_version()}
 
     @router.put("/admin/additional-info-fields/{field_id}")
@@ -562,14 +690,50 @@ def get_router(deps: dict) -> APIRouter:
                 int(body["config_version"]) != int(field.get("config_version", 1)):
             raise HTTPException(status_code=409, detail=(
                 "This field was changed by someone else. Reload the configuration and try again."))
+        label = (body.get("label") or field.get("label") or "").strip()
+        if "label" in body and not label:
+            raise HTTPException(status_code=400, detail="A field label is required.")
         changes = {}
-        for key in ("label", "type", "required", "options", "order", "active"):
+        for key in ("label", "type", "required", "order", "active"):
             if key in body and body[key] != field.get(key):
-                changes[key] = body[key]
+                changes[key] = body[key].strip() if key == "label" else body[key]
         if "type" in changes and changes["type"] not in TYPES:
             raise HTTPException(status_code=400, detail="Unsupported field type.")
+
+        # Confirmed Aadhaar/PAN safeguards cannot be configured away.
+        if _is_sensitive(field):
+            why = None
+            if changes.get("type") not in (None, "text"):
+                why = ("its statutory format validation and encryption only apply to a "
+                       "text field")
+            elif changes.get("required") is False:
+                why = "it is a mandatory field for new joinees"
+            elif changes.get("active") is False:
+                why = "it is a mandatory field for new joinees"
+            if why:
+                raise HTTPException(status_code=400, detail=(
+                    f"{field.get('label')} is a protected field — {why}. "
+                    "The label and the display order can still be changed."))
+
+        # Options are validated and re-saved with their stable ids. They are never
+        # dropped when the type changes, so switching away from (and back to) a
+        # dropdown keeps the configured options available for reuse.
+        new_type = changes.get("type", field.get("type"))
+        if "options" in body:
+            cleaned = clean_options(body["options"], label)
+            if cleaned != field_options(field):
+                changes["options"] = cleaned
+        else:
+            cleaned = field_options(field)
+        if new_type == "dropdown" and not [o for o in cleaned if not o["archived"]]:
+            raise HTTPException(status_code=400, detail=(
+                f"{label}: a dropdown needs at least one option. Add an option and save again."))
+
         # The security classification and the field identity are never changed here:
-        # renaming, retyping or re-ordering a sensitive field keeps `access` and `id`.
+        # renaming, retyping or re-ordering a field keeps its `access` and its `id`.
+        if not changes:
+            return {"field": shape(field), "schema_version": await schema_version(),
+                    "unchanged": True}
         changes["config_version"] = int(field.get("config_version", 1)) + 1
         await _db()[FIELDS].update_one({"id": field_id, "config_version": field.get("config_version", 1)},
                                        {"$set": changes,
@@ -577,13 +741,18 @@ def get_router(deps: dict) -> APIRouter:
                                                               "changes": list(changes.keys()),
                                                               "by_name": current_user.get("full_name"),
                                                               "at": _now().isoformat()}}})
-        return {"field": await _db()[FIELDS].find_one({"id": field_id}, {"_id": 0}),
+        return {"field": shape(await _db()[FIELDS].find_one({"id": field_id}, {"_id": 0})),
                 "schema_version": await schema_version()}
 
     @router.delete("/admin/additional-info-fields/{field_id}")
     async def archive_field(field_id: str, current_user: dict = Depends(get_current_user)):
         """Archive (never destroy): employee values and history stay exactly as stored."""
         require_any_admin(current_user)
+        existing = await _db()[FIELDS].find_one({"id": field_id}, {"_id": 0})
+        if existing and _is_sensitive(existing):
+            raise HTTPException(status_code=400, detail=(
+                f"{existing.get('label')} is a protected field and cannot be archived — "
+                "it is a mandatory field for new joinees."))
         res = await _db()[FIELDS].update_one(
             {"id": field_id}, {"$set": {"archived": True, "active": False,
                                         "archived_by_name": current_user.get("full_name"),

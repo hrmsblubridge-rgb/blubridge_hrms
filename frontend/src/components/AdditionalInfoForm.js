@@ -22,20 +22,56 @@ const TONE = {
 
 export const DynamicField = ({ field, value, onChange, disabled }) => {
   const common = { disabled, 'data-testid': `ai-field-${field.id}` };
+  const options = field.active_options || [];
+  const legacy = field.option_based && value && !Array.isArray(value)
+    && !options.some((o) => o.id === value);
+
   if (field.type === 'textarea') {
     return <Textarea value={value || ''} onChange={(e) => onChange(e.target.value)}
       className="mt-1.5 rounded-lg" rows={3} {...common} />;
   }
   if (field.type === 'dropdown') {
     return (
-      <Select value={value || ''} onValueChange={onChange} disabled={disabled}>
-        <SelectTrigger className="mt-1.5 rounded-lg" data-testid={`ai-field-${field.id}`}>
-          <SelectValue placeholder="Select" />
-        </SelectTrigger>
-        <SelectContent>
-          {(field.options || []).map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}
-        </SelectContent>
-      </Select>
+      <>
+        <Select value={value || ''} onValueChange={onChange} disabled={disabled}>
+          <SelectTrigger className="mt-1.5 rounded-lg" data-testid={`ai-field-${field.id}`}>
+            <SelectValue placeholder="Select" />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((o) => <SelectItem key={o.id} value={o.id}>{o.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {legacy && (
+          <p className="text-[11px] text-amber-700 mt-1" data-testid={`ai-legacy-${field.id}`}>
+            Previously recorded value: <strong>{String(value)}</strong> — it is kept as it is
+            until a new option is chosen.
+          </p>
+        )}
+      </>
+    );
+  }
+  // A checkbox field with configured options is a multi-select group; without options it
+  // keeps the existing standalone yes/no behaviour.
+  if (field.type === 'checkbox' && options.length > 0) {
+    const selected = Array.isArray(value) ? value : (value ? [value] : []);
+    const toggle = (id, on) => onChange(on ? [...selected, id] : selected.filter((v) => v !== id));
+    const unknown = selected.filter((v) => !options.some((o) => o.id === v));
+    return (
+      <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5" data-testid={`ai-field-${field.id}`}>
+        {options.map((o) => (
+          <label key={o.id} className="flex items-center gap-2 text-sm text-slate-700">
+            <Checkbox checked={selected.includes(o.id)} disabled={disabled}
+              onCheckedChange={(v) => toggle(o.id, !!v)}
+              data-testid={`ai-field-${field.id}-${o.id}`} />
+            {o.label}
+          </label>
+        ))}
+        {unknown.length > 0 && (
+          <p className="text-[11px] text-amber-700 sm:col-span-2" data-testid={`ai-legacy-${field.id}`}>
+            Previously recorded: <strong>{unknown.join(', ')}</strong> — kept as recorded.
+          </p>
+        )}
+      </div>
     );
   }
   if (field.type === 'checkbox') {

@@ -4545,3 +4545,68 @@ being edited from the manager list.
   shadcn calendar used elsewhere.
 - HR action round-trips in the review dialog take ~5 s because the list reloads before the
   dialog refreshes.
+
+---
+
+## 2026-12-29 — Dynamic Form Builder corrections (full field editing + option configuration)
+
+Two confirmed defects fixed; nothing else was touched (Paid Leave, Attendance, Payroll,
+Payslip, Star Reward, Policy Acknowledgement, Employee Photograph and Employee Management
+are untouched; `PAID_LEAVE_AUTO_GENERATION` is still unset).
+
+### 1. Complete field configuration editing
+`FieldConfigDialog` (`frontend/src/components/FieldConfigDialog.js`) replaces the old inline
+label-only row. Add Field and Edit Field both load and save Field Label, Field Type,
+Mandatory, Display Order, "Shown on the form" and the option list, against the SAME field id
+(`config_version` is sent back for optimistic locking). Opening a field populates every saved
+setting, including the eleven seeded fields and every custom field. Saving one setting leaves
+the others untouched.
+
+### 2. Configure Options for Dropdown / Checkbox
+A "Configure Options" section appears whenever the type is Dropdown or Checkbox (independent of
+the Mandatory flag) with Add Option, inline editing, remove, reorder (up/down), Save and Cancel.
+Validation (frontend AND backend): at least one option for a dropdown, no blank or
+whitespace-only options, no duplicates after trimming and case folding, labels trimmed.
+
+### Option identity and data preservation (backend `employee_additional_info.py`)
+- Options are stored as `{id, label, order, archived}`. `norm_options()` reads the legacy
+  `["A+", ...]` shape transparently and gives each legacy option **its own label as its id**, so
+  existing stored employee values stay attached with NO migration. The live database still holds
+  the legacy shape and was not rewritten.
+- Removing an option archives it; the employee value and its label are retained and still
+  displayed, but the option can no longer be chosen.
+- Renaming an option keeps its id, so the association survives and the new label is displayed.
+- Changing the field type never deletes the configured options (they stay available for reuse)
+  and never converts, deletes or nulls a stored employee value. An incompatible legacy value is
+  returned in `legacy_values` and flagged in the UI instead of being rewritten.
+- A checkbox field WITH options is a multi-select group (values are a list of option ids); a
+  checkbox field WITHOUT options keeps its existing boolean behaviour.
+- `display_values` renders option labels (never internal ids) for the HR review, the profile and
+  the Excel export; multiple selections export as a comma-separated list.
+- Making a field mandatory applies to new submissions only: verified records stay verified,
+  completed onboarding stays completed, and an untouched legacy value never blocks an unrelated
+  HR edit.
+
+### Aadhaar / PAN safeguards
+A sensitive field cannot have its type changed, its mandatory flag removed, be hidden or be
+archived — each attempt returns a clear "protected field" message. The label and the display
+order can still be changed and the `access` classification, encryption, masking, reveal
+permissions and auditing are unchanged.
+
+### Save / Cancel / concurrency
+Nothing is persisted until Save succeeds: Cancel or a rejected save leaves the stored
+configuration and every employee value exactly as they were (verified in the browser). A stale
+`config_version` returns 409, and repeated saves create no duplicate field or option.
+
+### Files changed
+`backend/employee_additional_info.py`, `frontend/src/components/FieldConfigDialog.js` (new),
+`frontend/src/components/AdditionalInfoAdmin.js`, `frontend/src/components/AdditionalInfoForm.js`.
+
+### Tests (isolated databases, synthetic data only)
+- `backend/tests/test_form_builder_config.py` — 31/31 (`hrms_aei_builder`).
+- `backend/tests/test_form_builder_api.py` — 30/30 against the isolated runtime (`hrms_aei_test`).
+- Regression: `backend/tests/test_additional_info.py` 30/30.
+- Browser: Add Field, Edit Field (seeded dropdown fully populated), protected Aadhaar field,
+  duplicate-option rejection, Cancel safety and the employee checkbox group.
+- `DB_NAME` was switched to `hrms_aei_test` for the browser/API run and restored to
+  `hrms_blubridge` afterwards.
